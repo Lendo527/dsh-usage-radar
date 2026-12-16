@@ -1,0 +1,80 @@
+{
+  "name": "dsh-usage-radar",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "在 DSH 左侧栏新增「用量雷达」入口：汇总本机全部会话的 Token 用量与 DeepSeek 账户余额，含近 30 天走势、按模型分组、缓存命中率与今日 / 近 7 天 / 近 30 天统计。",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "cordis",
+    "usage",
+    "tokens",
+    "balance",
+    "sidebar",
+    "dashboard",
+    "cache-hit",
+    "radar",
+    "用量",
+    "余额",
+    "侧栏"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "Lendo"
+  },
+  "homepage": "https://github.com/Lendo/dsh-usage-radar#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lendo/dsh-usage-radar.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Lendo/dsh-usage-radar/issues"
+  },
+  "icon": "icon.svg",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0",
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    },
+    "compatibility": {
+      "dsh": ">=0.3.0-rc.2 <0.4.0-0",
+      "dshReleases": {
+        "0.3.0-rc.2": "compatible"
+      }
+    }
+  }
+}

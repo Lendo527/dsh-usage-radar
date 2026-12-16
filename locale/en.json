@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Usage radar",
+    "description": "A sidebar entry that aggregates token usage from every local session plus your DeepSeek account balance: a 30-day trend, per-model breakdown, cache hit rate and today/7-day/30-day totals.",
+    "detail": "docs/DETAIL.md"
+  }
+}
