@@ -382,9 +382,9 @@ export function apply(ctx) {
     const balance = await account.getBalance(clientMetadata())
     if (balance === null) return { ok: false, reason: 'signed-out' }
     if (balance.status !== 'ready') return { ok: false, reason: 'failed' }
-    const pick = (wallet) => ({ currency: wallet.currency, balance: wallet.balance })
-    const normal = balance.value.map(pick)
-    const bonus = (balance.bonusWallets ?? []).map(pick)
+    const pick = (kind) => (wallet) => ({ kind, currency: wallet.currency, balance: wallet.balance })
+    const normal = balance.value.map(pick('normal'))
+    const bonus = (balance.bonusWallets ?? []).map(pick('bonus'))
     return { ok: true, wallets: [...normal, ...bonus], normal, bonus, fetchedAt: Date.now() }
   }
 

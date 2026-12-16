@@ -451,10 +451,11 @@ window.__ModuleLoader__.load({
 .dsur-skeleton {
   height: 72px;
   border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-layer-2);
   animation: dsur-pulse 1.4s ease-in-out infinite;
 }
-@keyframes dsur-pulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
+@keyframes dsur-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .dsur-skeleton { animation: none; }
 }
@@ -517,7 +518,6 @@ window.__ModuleLoader__.load({
         body = h('div', { className: 'dsur-skeleton' })
       } else if (balance.data?.ok === true) {
         const wallets = Array.isArray(balance.data.wallets) ? balance.data.wallets : []
-        const bonus = new Set(Array.isArray(balance.data.bonus) ? balance.data.bonus : [])
         body = h(
           'div',
           { className: 'dsur-wallets' },
@@ -525,13 +525,13 @@ window.__ModuleLoader__.load({
             h(
               'div',
               {
-                key: `${wallet.currency ?? 'x'}-${index}`,
-                className: bonus.has(wallet) ? 'dsur-wallet bonus' : 'dsur-wallet',
+                key: `${wallet.kind ?? 'x'}-${wallet.currency ?? 'x'}-${index}`,
+                className: wallet.kind === 'bonus' ? 'dsur-wallet bonus' : 'dsur-wallet',
               },
               h(
                 'div',
                 { className: 'dsur-wallet-label' },
-                bonus.has(wallet) ? t('balanceBonus') : t('balanceNormal'),
+                wallet.kind === 'bonus' ? t('balanceBonus') : t('balanceNormal'),
               ),
               h('div', { className: 'dsur-wallet-value' }, money(wallet.balance, wallet.currency)),
             ),
