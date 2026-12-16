@@ -16,7 +16,10 @@
 
 ```bash
 # 从本地目录（开发时）
-dsh plugin install /path/to/dsh-usage-radar
+dsh plugin --profile desktop add /path/to/dsh-usage-radar
+
+# 从 npm
+dsh plugin --profile desktop add dsh-usage-radar
 ```
 
 或在 Web UI 的插件市场里搜索 `dsh-usage-radar` 安装。装好后左侧栏会出现柱状图图标，点开即用。
