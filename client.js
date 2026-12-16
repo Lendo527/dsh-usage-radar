@@ -253,7 +253,13 @@ window.__ModuleLoader__.load({
   flex-direction: column;
   gap: 16px;
   padding: 24px clamp(16px, 4vw, 40px) 48px;
-  min-height: 100%;
+  /* The slot wrapper uses display:contents, so this element is a flex child of
+     the host's main panel. Without its own scroller the panel clips the page and
+     the lower cards can never be reached. */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   box-sizing: border-box;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
@@ -451,8 +457,10 @@ window.__ModuleLoader__.load({
 .dsur-skeleton {
   height: 72px;
   border-radius: 8px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  background: var(--dsw-alias-bg-layer-2);
+  /* bg-layer-2 equals the card surface in the light theme, so a token-only fill
+     is invisible there. Mixing currentColor keeps one rule readable in both. */
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  background: color-mix(in srgb, currentColor 7%, transparent);
   animation: dsur-pulse 1.4s ease-in-out infinite;
 }
 @keyframes dsur-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
@@ -518,6 +526,12 @@ window.__ModuleLoader__.load({
         body = h('div', { className: 'dsur-skeleton' })
       } else if (balance.data?.ok === true) {
         const wallets = Array.isArray(balance.data.wallets) ? balance.data.wallets : []
+        // The host concatenates normal wallets then bonus wallets, so the normal
+        // length is an exact split point. Older hosts omit `kind`; fall back to it
+        // rather than comparing object identity, which never matches after JSON.
+        const normalCount = Array.isArray(balance.data.normal) ? balance.data.normal.length : wallets.length
+        const isBonus = (wallet, index) =>
+          wallet.kind === undefined ? index >= normalCount : wallet.kind === 'bonus'
         body = h(
           'div',
           { className: 'dsur-wallets' },
@@ -526,12 +540,12 @@ window.__ModuleLoader__.load({
               'div',
               {
                 key: `${wallet.kind ?? 'x'}-${wallet.currency ?? 'x'}-${index}`,
-                className: wallet.kind === 'bonus' ? 'dsur-wallet bonus' : 'dsur-wallet',
+                className: isBonus(wallet, index) ? 'dsur-wallet bonus' : 'dsur-wallet',
               },
               h(
                 'div',
                 { className: 'dsur-wallet-label' },
-                wallet.kind === 'bonus' ? t('balanceBonus') : t('balanceNormal'),
+                isBonus(wallet, index) ? t('balanceBonus') : t('balanceNormal'),
               ),
               h('div', { className: 'dsur-wallet-value' }, money(wallet.balance, wallet.currency)),
             ),
