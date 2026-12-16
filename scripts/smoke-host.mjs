@@ -174,6 +174,30 @@ console.log('\n--- balance throws ---')
   for (const { dispose } of scenario.disposers) dispose()
 }
 
+/* The account round trip dominates the first open, so activation warms it. The
+   observable claim is not "a call happened" but "the route did not pay for it":
+   after the warm-up settles, one route call must not add a second upstream call. */
+console.log('\n--- balance warm-up ---')
+{
+  let calls = 0
+  const scenario = makeContext({
+    account: { async getBalance() { calls += 1; return READY_BALANCE } },
+  })
+  mod.apply(scenario.ctx)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const warmed = calls
+  check('activation warms the balance once', warmed === 1, `${warmed} upstream call(s)`)
+
+  const { body } = await (async () => {
+    const res = await scenario.resources.get(BALANCE)({ method: 'GET', url: BALANCE, headers: {} })
+    const text = res instanceof Response ? await res.text() : ''
+    return { body: JSON.parse(text) }
+  })()
+  check('route reuses the warmed value', calls === 1, `${calls} upstream call(s)`)
+  check('warmed value is the ready payload', body?.ok === true, JSON.stringify(body?.reason))
+  for (const { dispose } of scenario.disposers) dispose()
+}
+
 console.log('\n--- disposal ---')
 for (const { label, dispose } of disposers) {
   dispose()

@@ -420,6 +420,12 @@ export function apply(ctx) {
       }),
     'usage-radar: balance route',
   )
+
+  /* The account service is a round trip to the platform (~4s here), far slower
+     than the local scan. Warming it here keeps the first panel open from showing
+     an empty balance card beside a fully populated usage card. This must stay
+     after the `cachedBalance` declaration: the call reaches that binding. */
+  balanceSnapshot().catch((error) => ctx.logger?.warn?.('usage-radar: warm balance failed', error))
 }
 
 function json(body, status = 200) {
