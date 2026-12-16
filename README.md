@@ -41,3 +41,12 @@ bundle 插件不能给 Client 新增 Remote capability，所以 Host 的数值�
 ## 许可
 
 MIT。见 [LICENSE](LICENSE)。
+
+## 开发
+
+```bash
+node scripts/smoke-host.mjs ./index.js    # Host：假 Cordis 上下文，跑两条路由 + 全部余额失败分支
+node scripts/smoke-client.mjs ./client.js # Client：假模块表，检查 slot 注册、图标、页面渲染与卸载
+```
+
+两个脚本都不需要 DSH 进程或浏览器，退出码非 0 即失败。
