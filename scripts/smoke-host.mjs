@@ -9,9 +9,6 @@
  */
 import { pathToFileURL } from 'node:url'
 
-const resources = new Map()
-const disposers = []
-
 /** Mirrors the shape `deepseekAccount.getBalance()` resolves to. */
 const READY_BALANCE = {
   status: 'ready',
@@ -22,27 +19,39 @@ const READY_BALANCE = {
   bonusWallets: [{ currency: 'CNY', balance: '8.00' }],
 }
 
-const ctx = {
-  effect(factory, label) {
-    const dispose = factory()
-    if (typeof dispose === 'function') disposers.push({ label, dispose })
-    return () => {}
-  },
-  get(name) {
-    if (name === 'deepseekAccount') {
-      return { async getBalance() { return READY_BALANCE } }
-    }
-    return undefined
-  },
-  logger: { info() {}, warn() {}, error() {} },
-  webServer: {
-    register({ kind, path, resource }) {
-      if (kind !== 'exact') throw new Error(`unexpected route kind: ${kind}`)
-      resources.set(path, resource)
-      return () => resources.delete(path)
+/**
+ * Builds one isolated Cordis context. Each call gets its own resource map and
+ * its own `apply` scope, so the module-level caches inside `apply` (the scan TTL
+ * and the balance TTL) never leak between scenarios. `account` decides what the
+ * `deepseekAccount` service looks like in that scenario.
+ */
+function makeContext({ account } = {}) {
+  const resources = new Map()
+  const disposers = []
+  const ctx = {
+    effect(factory, label) {
+      const dispose = factory()
+      if (typeof dispose === 'function') disposers.push({ label, dispose })
+      return () => {}
     },
-  },
+    get(name) {
+      if (name === 'deepseekAccount') return account
+      return undefined
+    },
+    logger: { info() {}, warn() {}, error() {} },
+    webServer: {
+      register({ kind, path, resource }) {
+        if (kind !== 'exact') throw new Error(`unexpected route kind: ${kind}`)
+        resources.set(path, resource)
+        return () => resources.delete(path)
+      },
+    },
+  }
+  return { ctx, resources, disposers }
 }
+
+const readyAccount = { async getBalance() { return READY_BALANCE } }
+const { ctx, resources, disposers } = makeContext({ account: readyAccount })
 
 const mod = await import(pathToFileURL(process.argv[2] ?? './index.js').href)
 console.log('name   =', mod.name)
@@ -125,6 +134,44 @@ console.log('\n--- HEAD allowed ---')
 {
   const res = await resources.get(SUMMARY)({ method: 'HEAD', url: SUMMARY, headers: {} })
   check('HEAD not 405', (res.status ?? res.statusCode) === 200, res.status ?? res.statusCode)
+}
+
+/* The three non-ready balance branches are the ones a user actually hits, and
+   none of them is reachable through the success fixture above. Each scenario
+   gets a fresh context so the balance TTL cache cannot answer for the wrong one. */
+console.log('\n--- balance failure branches ---')
+for (const [label, account, expected] of [
+  ['service missing', undefined, 'unavailable'],
+  ['signed out', { async getBalance() { return null } }, 'signed-out'],
+  ['not ready', { async getBalance() { return { status: 'error' } } }, 'failed'],
+]) {
+  const scenario = makeContext({ account })
+  mod.apply(scenario.ctx)
+  const { status, body } = await (async () => {
+    const res = await scenario.resources.get(BALANCE)({ method: 'GET', url: BALANCE, headers: {} })
+    const text = res instanceof Response ? await res.text() : ''
+    return { status: res.status ?? res.statusCode, body: JSON.parse(text) }
+  })()
+  check(`${label} → 200`, status === 200, status)
+  check(`${label} → ok:false`, body?.ok === false, JSON.stringify(body))
+  check(`${label} → reason ${expected}`, body?.reason === expected, body?.reason)
+  check(`${label} → no wallets leak`, body?.wallets === undefined, JSON.stringify(body?.wallets))
+  for (const { dispose } of scenario.disposers) dispose()
+}
+
+/* A throwing account must not surface as an unhandled rejection: the route has
+   to answer with a body the Client can render. */
+console.log('\n--- balance throws ---')
+{
+  const scenario = makeContext({ account: { async getBalance() { throw new Error('boom') } } })
+  mod.apply(scenario.ctx)
+  const res = await scenario.resources.get(BALANCE)({ method: 'GET', url: BALANCE, headers: {} })
+  const text = res instanceof Response ? await res.text() : ''
+  const body = JSON.parse(text)
+  check('throwing account → 200', (res.status ?? res.statusCode) === 200, res.status ?? res.statusCode)
+  check('throwing account → ok:false', body?.ok === false, JSON.stringify(body))
+  check('throwing account → reason error', body?.reason === 'error', body?.reason)
+  for (const { dispose } of scenario.disposers) dispose()
 }
 
 console.log('\n--- disposal ---')
