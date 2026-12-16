@@ -23,13 +23,13 @@
   "author": {
     "name": "Lendo"
   },
-  "homepage": "https://github.com/Lendo/dsh-usage-radar#readme",
+  "homepage": "https://github.com/Lendo527/dsh-usage-radar#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Lendo/dsh-usage-radar.git"
+    "url": "git+https://github.com/Lendo527/dsh-usage-radar.git"
   },
   "bugs": {
-    "url": "https://github.com/Lendo/dsh-usage-radar/issues"
+    "url": "https://github.com/Lendo527/dsh-usage-radar/issues"
   },
   "icon": "icon.svg",
   "main": "./index.js",
