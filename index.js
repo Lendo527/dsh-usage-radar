@@ -388,9 +388,7 @@ export function apply(ctx) {
     return { ok: true, wallets: [...normal, ...bonus], normal, bonus, fetchedAt: Date.now() }
   }
 
-  async function balanceSnapshot() {
-    const now = Date.now()
-    if (cachedBalance !== undefined && now - cachedBalance.at < cachedBalance.ttl) return cachedBalance.body
+  function refreshBalance() {
     inflightBalance ??= (async () => {
       let body
       try {
@@ -404,6 +402,21 @@ export function apply(ctx) {
       return body
     })()
     return inflightBalance
+  }
+
+  /* Stale-while-revalidate. The account service is a platform round trip that
+     costs seconds, so blocking on it every time the 30s window lapses is what
+     made the panel sit on a skeleton. A known-good snapshot is served at once
+     and refreshed behind the response; only a cold or failed cache waits. */
+  async function balanceSnapshot() {
+    if (cachedBalance !== undefined) {
+      if (Date.now() - cachedBalance.at < cachedBalance.ttl) return cachedBalance.body
+      if (cachedBalance.body.ok) {
+        refreshBalance().catch((error) => ctx.logger?.warn?.('usage-radar: refresh balance failed', error))
+        return cachedBalance.body
+      }
+    }
+    return refreshBalance()
   }
 
   ctx.effect(

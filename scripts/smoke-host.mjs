@@ -198,6 +198,47 @@ console.log('\n--- balance warm-up ---')
   for (const { dispose } of scenario.disposers) dispose()
 }
 
+console.log('\n--- balance stale-while-revalidate ---')
+{
+  /* The account service is slow, so a lapsed cache must not block the panel.
+     After the 30s window a known-good snapshot is served immediately and the
+     refresh runs behind it; the next read sees the new number. */
+  let calls = 0
+  let pay = '10.00'
+  const scenario = makeContext({
+    account: {
+      async getBalance() {
+        calls += 1
+        return { ...READY_BALANCE, value: [{ currency: 'CNY', balance: pay }] }
+      },
+    },
+  })
+  mod.apply(scenario.ctx)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const read = async () => {
+    const res = await scenario.resources.get(BALANCE)({ method: 'GET', url: BALANCE, headers: {} })
+    return JSON.parse(await res.text())
+  }
+  const first = await read()
+  check('cold read returns the warmed value', first?.wallets?.[0]?.balance === '10.00', JSON.stringify(first?.wallets))
+  check('cold read did not re-hit upstream', calls === 1, `${calls} upstream call(s)`)
+
+  pay = '77.00'
+  const realNow = Date.now
+  Date.now = () => realNow() + 31_000
+  try {
+    const stale = await read()
+    check('lapsed cache still answers immediately', stale?.wallets?.[0]?.balance === '10.00', JSON.stringify(stale?.wallets))
+    check('lapsed cache refreshes behind the response', calls === 2, `${calls} upstream call(s)`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const fresh = await read()
+    check('next read sees the refreshed value', fresh?.wallets?.[0]?.balance === '77.00', JSON.stringify(fresh?.wallets))
+  } finally {
+    Date.now = realNow
+  }
+  for (const { dispose } of scenario.disposers) dispose()
+}
+
 console.log('\n--- disposal ---')
 for (const { label, dispose } of disposers) {
   dispose()
