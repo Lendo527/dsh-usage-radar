@@ -3,7 +3,7 @@
 ## 0.4.0
 
 - **页脚实时读数**：左下余额统一保留两位小数；今日读数改为 `今日：消耗… 花费…元`，其中花费按 DeepSeek 模型牌价估算并覆盖官方账户、WorkBuddy、Trae 等第三方渠道。面板中的总消耗/今日消耗、总均价与 14 天读数同步到同一估算口径，脚注改为「含第三方渠道」。
-- **每个轮次尾部的本轮预估**：新增 Host 只读路由 `/plugins/usage-radar/turn`，按会话与 `startSeq..endSeq` 增量读取持久化日志（只看请求区间内的用量记录），返回该轮 token、估算 ¥ 花费和分渠道上报积分；Client 注册 `conversation.chat.turnTail`，在回复底部显示 `本轮预估 消耗…token 花费¥…元 花费…积分（WorkBuddy）`。金额固定两位小数；WorkBuddy 用实际 `workbuddyCredits`，Trae 按账号累计积分占比估算并带 `≈`，无上报时显示「积分未记账」而非填零。刚完成的轮次若日志尚未落盘会短时重试；完成的轮次按会话+序号区间缓存；接口拒绝非法 sessionId / 负序号 / 逆序区间并仅允许 GET/HEAD。
+- **每个轮次尾部的本轮预估**：新增 Host 只读路由 `/plugins/usage-radar/turn`，按会话与 `startSeq..endSeq` 增量读取持久化日志（只看请求区间内的用量记录），返回该轮 token、估算 ¥ 花费和分渠道上报积分；Client 注册 `conversation.chat.turnTail`，在回复底部显示 `本轮预估 消耗…token 花费¥…元 花费…积分（WorkBuddy）`。金额固定两位小数；WorkBuddy 用实际 `workbuddyCredits`，Trae 按账号累计积分占比估算并带 `≈`，无上报时显示「积分未记账」而非填零。刚完成的轮次若日志尚未落盘会短时重试；完成的轮次按会话+序号区间缓存；接口拒绝非法 sessionId / 负序号 / 逆序区间并仅允许 GET/HEAD。若装了 `dsh-cost-meter`，可选调用其 `getTurnCost()` 取原生 `costCny` 作为额外汇总口径（可覆盖它定价的非 DeepSeek 模型），失败时静默回退本地 DeepSeek 牌价。
 - **会话输入框底部余额快捷入口**：`BalanceCard` 在赠送额度下方新增「会话底部展示」复选框，偏好写入当前浏览器的 `localStorage`（默认关闭）。开启后注册 `conversation.composer.dock`（order -10），原生「轮次 / 步数」统计之前显示同字号、同次要文本颜色的两位小数余额；点击复用悬浮窗开关，不会新增页面或跳转。
 - **今日消耗也带用量明细**：在今日消耗卡片末尾新增默认折叠的「用量明细」，给出输入、输出、缓存读取、缓存命中率、缓存写入、推理与步数，和总量明细采用同一可读单位与精确值。
 - **测试与发布文本**：Host 冒烟增加临时 zstd 夹具验证逐轮路由的 seq 过滤、计价/积分与错误分支；Client 冒烟补齐四槽位、两位小数、页脚文案、今日明细、底部余额开关持久化与点击联动、逐轮预估/Trae 估算/未记账分支；README、locale 说明与包版本同步到 0.4.0。

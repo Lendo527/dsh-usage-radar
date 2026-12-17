@@ -524,6 +524,28 @@ export function apply(ctx) {
     }
   }
 
+  /* Optional cross-plugin refinement: when dsh-cost-meter is installed its
+     maintained price catalog can also price non-DeepSeek models. The bundle
+     remains self-contained: missing, failed or not-found service leaves the
+     local estimate untouched. */
+  async function costMeterTurnCny(sessionId, startSeq, endSeq) {
+    try {
+      const meter = ctx.get('costMeter')
+      if (meter === undefined || meter === null || typeof meter.getTurnCost !== 'function') return null
+      /* Ask for the ledger's native snapshot: the frozen *Cny amounts are
+         stable across display-currency switches. */
+      const found = await meter.getTurnCost(sessionId, startSeq, endSeq)
+      if (found?.found !== true) return null
+      for (const candidate of [found.costCny, found.cost]) {
+        if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0) return candidate
+      }
+      return null
+    } catch (error) {
+      ctx.logger?.warn?.('usage-radar: cost-meter turn estimate unavailable', error)
+      return null
+    }
+  }
+
   /* Warm the cache at activation so the first panel open usually has numbers
      already, and so a large history never makes the route the slow part. */
   refresh().catch((error) => ctx.logger?.warn?.('usage-radar: warm scan failed', error))
@@ -653,7 +675,17 @@ export function apply(ctx) {
               return json({ ok: false, reason: 'bad-request' }, 400)
             }
             await refresh()
-            return json(turnPayload(sessionId, startSeq, endSeq))
+            const payload = turnPayload(sessionId, startSeq, endSeq)
+            if (payload.found === true) {
+              const metered = await costMeterTurnCny(sessionId, startSeq, endSeq)
+              if (metered !== null) {
+                payload.costCny = metered
+                payload.costSource = 'cost-meter'
+              } else if (payload.costCny !== null) {
+                payload.costSource = 'official'
+              }
+            }
+            return json(payload)
           } catch (error) {
             ctx.logger?.warn?.('usage-radar: turn read failed', error)
             return json({ ok: false, reason: 'error', message: String(error?.message ?? error) }, 500)

@@ -346,6 +346,38 @@ console.log('\n--- per-turn estimate route (fixture log) ---')
       Math.abs((turn.body?.credits ?? 0) - 12.5) < 1e-9 && turn.body?.creditEvents === 1 &&
         turn.body?.byProvider?.some((row) => row.provider === 'workbuddy' && row.creditEvents === 1 && row.credits === 12.5),
       JSON.stringify(turn.body?.byProvider))
+    check('without cost-meter the local estimate is marked official',
+      turn.body?.costSource === 'official' && Math.abs(turn.body?.costCny - 10) < 1e-9,
+      `${turn.body?.costSource} ${turn.body?.costCny}`)
+
+    const normalGet = scenario.ctx.get
+    const meterCalls = []
+    scenario.ctx.get = (serviceName) => {
+      if (serviceName !== 'costMeter') return normalGet(serviceName)
+      return {
+        async getTurnCost(id, start, end) {
+          meterCalls.push([id, start, end])
+          return { found: true, cost: 0.18, costCny: 1.23 }
+        },
+      }
+    }
+    const metered = await callPath(`/plugins/usage-radar/turn?sessionId=${sessionId}&start=1&end=4`)
+    check('installed cost-meter refines a turn estimate without changing token/credit data',
+      metered.body?.costSource === 'cost-meter' &&
+        Math.abs(metered.body?.costCny - 1.23) < 1e-9 &&
+        metered.body?.totalTokens === 4_000_000 &&
+        metered.body?.credits === 12.5 &&
+        meterCalls.length === 1 && meterCalls[0][0] === sessionId && meterCalls[0][1] === 1 && meterCalls[0][2] === 4,
+      JSON.stringify({ costSource: metered.body?.costSource, costCny: metered.body?.costCny, meterCalls }))
+    scenario.ctx.get = (serviceName) => {
+      if (serviceName !== 'costMeter') return normalGet(serviceName)
+      return { async getTurnCost() { throw new Error('meter unavailable') } }
+    }
+    const fallback = await callPath(`/plugins/usage-radar/turn?sessionId=${sessionId}&start=1&end=4`)
+    check('cost-meter failure falls back to the local estimate',
+      fallback.status === 200 && fallback.body?.costSource === 'official' && Math.abs(fallback.body?.costCny - 10) < 1e-9,
+      `${fallback.status} ${fallback.body?.costSource} ${fallback.body?.costCny}`)
+    scenario.ctx.get = normalGet
 
     const lastStep = await callPath(`/plugins/usage-radar/turn?sessionId=${sessionId}&start=3&end=4`)
     check('narrow seq range selects only the later step',
