@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Usage radar",
-    "description": "A balance and today's-token entry pinned to the bottom of the sidebar. Clicking it floats a panel with a 30-day trend, per-model breakdown, cache hit rate and today/7-day/30-day totals.",
+    "description": "A left-aligned sidebar footer entry with wallet icon, balance and today's usage inline. The floating panel groups total and today usage by model with DeepSeek cost estimates, WorkBuddy credits, per-million averages, interactive 14-day bars and top-up.",
     "detail": "docs/DETAIL.md"
   }
 }

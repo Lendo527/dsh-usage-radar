@@ -113,10 +113,55 @@ function emptyTotals() {
     cacheWriteTokens: 0,
     reasoningTokens: 0,
     events: 0,
+    costCny: 0,
+    pricedTokens: 0,
+    pricedEvents: 0,
+    credits: 0,
+    creditTokens: 0,
+    creditEvents: 0,
   }
 }
 
-function addUsage(totals, usage) {
+const TOTAL_FIELDS = Object.keys(emptyTotals())
+
+/* DeepSeek 官方人民币牌价（元 / 1M tokens，空闲时段价；高峰时段翻倍）。
+   2026-09 起 Flash 档：命中 0.02 / 未命中 1 / 输出 4；Pro：0.15 / 4.5 / 13.5。 */
+const DEEPSEEK_CNY_PRICES = {
+  'deepseek-flash': { cacheHit: 0.02, cacheMiss: 1, output: 4 },
+  'deepseek-v4.1-flash': { cacheHit: 0.02, cacheMiss: 1, output: 4 },
+  'deepseek-v4-flash': { cacheHit: 0.02, cacheMiss: 1, output: 4 },
+  'deepseek-v4-flash-vision-exp': { cacheHit: 0.02, cacheMiss: 1, output: 4 },
+  'deepseek-v4-pro': { cacheHit: 0.15, cacheMiss: 4.5, output: 13.5 },
+}
+
+/** DeepSeek 官方高峰时段：UTC 工作日 [01:00, 04:00) 与 [06:00, 10:00)。周末全天空闲。 */
+function isDeepSeekPeak(ms) {
+  if (!Number.isFinite(ms)) return false
+  const date = new Date(ms)
+  const day = date.getUTCDay()
+  if (day === 0 || day === 6) return false
+  const hour = date.getUTCHours()
+  return (hour >= 1 && hour < 4) || (hour >= 6 && hour < 10)
+}
+
+function costCnyFor(provider, model, usage, time) {
+  if (provider !== 'deepseek-account') return null
+  const price = DEEPSEEK_CNY_PRICES[model]
+  if (price === undefined) return null
+  const input = usage.inputTokens || 0
+  const output = usage.outputTokens || 0
+  const cacheRead = usage.cacheReadTokens || 0
+  const cacheWrite = usage.cacheWriteTokens || 0
+  const base =
+    (input * price.cacheMiss +
+      cacheRead * price.cacheHit +
+      cacheWrite * price.cacheHit +
+      output * price.output) /
+    1e6
+  return isDeepSeekPeak(time) ? base * 2 : base
+}
+
+function addUsage(totals, usage, provider, model, time) {
   totals.inputTokens += usage.inputTokens || 0
   totals.outputTokens += usage.outputTokens || 0
   totals.totalTokens += usage.totalTokens || (usage.inputTokens || 0) + (usage.outputTokens || 0)
@@ -124,6 +169,20 @@ function addUsage(totals, usage) {
   totals.cacheWriteTokens += usage.cacheWriteTokens || 0
   totals.reasoningTokens += usage.reasoningTokens || 0
   totals.events += 1
+
+  const costCny = costCnyFor(provider, model, usage, time)
+  if (costCny !== null) {
+    totals.costCny += costCny
+    totals.pricedTokens += usage.totalTokens || (usage.inputTokens || 0) + (usage.outputTokens || 0)
+    totals.pricedEvents += 1
+  }
+
+  /* WorkBuddy 在每次响应里上报本步积分；早期日志没有这个字段，只统计有记录的步。 */
+  if (typeof usage.workbuddyCredits === 'number' && Number.isFinite(usage.workbuddyCredits)) {
+    totals.credits += usage.workbuddyCredits
+    totals.creditTokens += usage.totalTokens || (usage.inputTokens || 0) + (usage.outputTokens || 0)
+    totals.creditEvents += 1
+  }
 }
 
 function localDay(ms) {
@@ -137,6 +196,7 @@ function localDay(ms) {
 function aggregateLog(text) {
   const byDay = new Map()
   const byModel = new Map()
+  const byDayModel = new Map()
   let lastActivityAt = 0
   let events = 0
 
@@ -152,8 +212,11 @@ function aggregateLog(text) {
     const usage = event.data?.usage
     if (!usage) continue
 
-    events += 1
     const time = typeof event.time === 'number' ? event.time : 0
+    const source = event.data?.message?.source
+    const provider = typeof source?.provider === 'string' ? source.provider : 'unknown'
+    const model = typeof source?.model === 'string' ? source.model : 'unknown'
+    events += 1
     if (time > lastActivityAt) lastActivityAt = time
 
     const day = localDay(time)
@@ -162,22 +225,27 @@ function aggregateLog(text) {
       dayTotals = emptyTotals()
       byDay.set(day, dayTotals)
     }
-    addUsage(dayTotals, usage)
+    addUsage(dayTotals, usage, provider, model, time)
 
-    const source = event.data?.message?.source
-    const provider = typeof source?.provider === 'string' ? source.provider : 'unknown'
-    const model = typeof source?.model === 'string' ? source.model : 'unknown'
     const key = `${provider}/${model}`
     let modelTotals = byModel.get(key)
     if (modelTotals === undefined) {
       modelTotals = { ...emptyTotals(), provider, model }
       byModel.set(key, modelTotals)
     }
-    addUsage(modelTotals, usage)
+    addUsage(modelTotals, usage, provider, model, time)
+
+    const dayKey = `${day}T${key}`
+    let dayModelTotals = byDayModel.get(dayKey)
+    if (dayModelTotals === undefined) {
+      dayModelTotals = { day, provider, model, ...emptyTotals() }
+      byDayModel.set(dayKey, dayModelTotals)
+    }
+    addUsage(dayModelTotals, usage, provider, model, time)
   }
 
   if (events === 0) return null
-  return { byDay, byModel, lastActivityAt, events }
+  return { byDay, byModel, byDayModel, lastActivityAt, events }
 }
 
 function mergeInto(target, source) {
@@ -187,15 +255,7 @@ function mergeInto(target, source) {
       target.set(key, { ...value })
       continue
     }
-    for (const field of [
-      'inputTokens',
-      'outputTokens',
-      'totalTokens',
-      'cacheReadTokens',
-      'cacheWriteTokens',
-      'reasoningTokens',
-      'events',
-    ]) {
+    for (const field of TOTAL_FIELDS) {
       existing[field] += value[field] || 0
     }
   }
@@ -263,6 +323,7 @@ export function apply(ctx) {
   function fold() {
     const byDay = new Map()
     const byModel = new Map()
+    const byDayModel = new Map()
     let lastActivityAt = 0
     let sessions = 0
 
@@ -270,20 +331,32 @@ export function apply(ctx) {
       sessions += 1
       mergeInto(byDay, entry.byDay)
       mergeInto(byModel, entry.byModel)
+      mergeInto(byDayModel, entry.byDayModel)
       if (entry.lastActivityAt > lastActivityAt) lastActivityAt = entry.lastActivityAt
     }
 
     const totals = emptyTotals()
     for (const value of byModel.values()) {
-      for (const field of Object.keys(totals)) totals[field] += value[field] || 0
+      for (const field of TOTAL_FIELDS) totals[field] += value[field] || 0
     }
+
+    const today = localDay(Date.now())
+    const todayByModel = [...byDayModel.values()]
+      .filter((row) => row.day === today)
+      .map(({ day: _day, ...row }) => row)
+      .sort((a, b) => b.totalTokens - a.totalTokens)
 
     return {
       totals,
       byDay: [...byDay]
         .map(([day, value]) => ({ day, ...value }))
         .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0)),
+      byDayModels: [...byDayModel.values()].sort((a, b) =>
+        a.day === b.day ? b.totalTokens - a.totalTokens : a.day < b.day ? -1 : 1,
+      ),
       byModel: [...byModel.values()].sort((a, b) => b.totalTokens - a.totalTokens),
+      today,
+      todayByModel,
       sessions,
       lastActivityAt,
       generatedAt: new Date().toISOString(),

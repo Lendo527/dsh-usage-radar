@@ -91,6 +91,16 @@ console.log('\n--- GET /summary ---')
   check('scanned sessions > 0', body?.sessions > 0, body?.sessions)
   check('totals present', typeof body?.totals?.totalTokens === 'number', body?.totals?.totalTokens)
   check('byDay is array', Array.isArray(body?.byDay), `${body?.byDay?.length} days`)
+  check('byDayModels is array', Array.isArray(body?.byDayModels), `${body?.byDayModels?.length} day-model rows`)
+  check('byDayModels token totals match byModel per provider',
+    (() => {
+      const totals = new Map()
+      for (const row of body?.byDayModels ?? []) {
+        const key = `${row.provider}/${row.model}`
+        totals.set(key, (totals.get(key) ?? 0) + row.totalTokens)
+      }
+      return (body?.byModel ?? []).every((row) => totals.get(`${row.provider}/${row.model}`) === row.totalTokens)
+    })())
   check('byModel is array', Array.isArray(body?.byModel), `${body?.byModel?.length} models`)
   check('byDay sorted ascending', (() => {
     const days = (body?.byDay ?? []).map((d) => d.day)
@@ -106,6 +116,27 @@ console.log('\n--- GET /summary ---')
     const keys = (body?.byModel ?? []).map((m) => `${m.provider}/${m.model}`)
     return new Set(keys).size === keys.length
   })())
+  check('totals carry cost and credits fields',
+    typeof body?.totals?.costCny === 'number' &&
+      typeof body?.totals?.credits === 'number' &&
+      typeof body?.totals?.pricedTokens === 'number' &&
+      typeof body?.totals?.creditTokens === 'number')
+  check('byModel cost sums to totals cost',
+    Math.abs((body?.byModel ?? []).reduce((n, m) => n + (m.costCny ?? 0), 0) - body.totals.costCny) < 1e-6)
+  check('byModel credits sums to totals credits',
+    Math.abs((body?.byModel ?? []).reduce((n, m) => n + (m.credits ?? 0), 0) - body.totals.credits) < 1e-6)
+  check('todayByModel is an array', Array.isArray(body?.todayByModel), `${body?.todayByModel?.length} models`)
+  check('todayByModel sorted desc', (() => {
+    const t = (body?.todayByModel ?? []).map((m) => m.totalTokens)
+    return t.every((v, i) => i === 0 || t[i - 1] >= v)
+  })())
+  const todayRow = (body?.byDay ?? []).find((day) => day.day === body?.today)
+  check('todayByModel sums to the today row',
+    (body?.todayByModel ?? []).reduce((n, m) => n + m.totalTokens, 0) === (todayRow?.totalTokens ?? 0))
+  check('todayByModel cost sums to the today row',
+    Math.abs((body?.todayByModel ?? []).reduce((n, m) => n + (m.costCny ?? 0), 0) - (todayRow?.costCny ?? 0)) < 1e-6)
+  check('todayByModel credits sum to the today row',
+    Math.abs((body?.todayByModel ?? []).reduce((n, m) => n + (m.credits ?? 0), 0) - (todayRow?.credits ?? 0)) < 1e-6)
   if (body?.byModel?.length) {
     console.log('  models:', body.byModel.slice(0, 4).map((m) => `${m.provider}/${m.model}=${m.totalTokens}`).join(', '))
   }

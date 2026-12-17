@@ -19,8 +19,10 @@ window.__ModuleLoader__.load({
     const NS = 'usage-radar'
     const SUMMARY_ROUTE = '/plugins/usage-radar/summary'
     const BALANCE_ROUTE = '/plugins/usage-radar/balance'
-    const USAGE_PAGE = 'https://platform.deepseek.com/usage'
+    const TRAE_USAGE_ROUTE = '/plugins/dsh-connect-trae/usage'
+    const RECHARGE_URL = 'https://platform.deepseek.com/top_up'
     const CHART_DAYS = 14
+    const PANEL_WIDTH = 360
     const STALE_MS = 30_000
     const PANEL_ID = 'usage-radar-panel'
     const PANEL_TITLE_ID = 'usage-radar-panel-title'
@@ -48,8 +50,21 @@ window.__ModuleLoader__.load({
         balanceFailed: 'Balance read failed.',
         balanceBonus: 'Granted credit',
         balanceNormal: 'Balance',
-        openUsage: 'Open usage page',
-        totalTokens: 'Total tokens',
+        recharge: 'Top up',
+        rechargeTitle: 'Top up your DeepSeek balance',
+        totalTokens: 'Total usage',
+        totalSpend: 'Total usage',
+        todaySpend: 'Today usage',
+        usage: 'Usage',
+        spend: 'Cost',
+        avgCost: 'Avg {value}/M',
+        avgCredits: 'Avg {value} credits/M',
+        credits: 'Credits',
+        creditsMissing: 'Credits not reported',
+        costEstimateNote: 'Cost is estimated from DeepSeek official list price.',
+        creditEstimateNote: 'Trae credits are estimated from account usage by token share.',
+        creditCoverageNote: 'Credits cover only {covered}/{total} reported steps.',
+        breakdown: 'Usage details',
         inputTokens: 'Input',
         outputTokens: 'Output',
         cacheRead: 'Cache read',
@@ -59,7 +74,14 @@ window.__ModuleLoader__.load({
         today: 'Today',
         last7: 'Last 7 days',
         last30: 'Last 30 days',
-        trend: 'Daily total, last {days} days',
+        trend: 'Daily usage, last {days} days',
+        trendSummary: '{days}-day total {total} · daily avg {avg}',
+        peak: 'Peak {value}',
+        chartHint: 'Hover or tap a bar to read a day',
+        todayTag: 'Today',
+        dayCost: 'Cost {value}',
+        dayCredits: 'Credits {value}',
+        noUsageToday: 'Nothing recorded today yet.',
         byModel: 'By model',
         model: 'Model',
         share: 'Share',
@@ -85,8 +107,21 @@ window.__ModuleLoader__.load({
         balanceFailed: '余额读取失败。',
         balanceBonus: '赠送额度',
         balanceNormal: '余额',
-        openUsage: '打开用量页',
-        totalTokens: '总 Token',
+        recharge: '充值',
+        rechargeTitle: '为 DeepSeek 账户余额充值',
+        totalTokens: '总消耗',
+        totalSpend: '总消耗',
+        todaySpend: '今日消耗',
+        usage: '用量',
+        spend: '花费',
+        avgCost: '均价 {value}/百万',
+        avgCredits: '均价 {value} 积分/百万',
+        credits: '积分',
+        creditsMissing: '积分未记账',
+        costEstimateNote: '花费为 DeepSeek 官方牌价估算。',
+        creditEstimateNote: 'Trae 积分为账号累计按 Token 占比估算。',
+        creditCoverageNote: '积分仅统计已上报的 {covered}/{total} 步。',
+        breakdown: '用量明细',
         inputTokens: '输入',
         outputTokens: '输出',
         cacheRead: '缓存读取',
@@ -96,7 +131,14 @@ window.__ModuleLoader__.load({
         today: '今日',
         last7: '近 7 天',
         last30: '近 30 天',
-        trend: '近 {days} 天每日总量',
+        trend: '近 {days} 天每日消耗',
+        trendSummary: '{days} 天合计 {total} · 日均 {avg}',
+        peak: '峰值 {value}',
+        chartHint: '悬停或点按柱形查看当天',
+        todayTag: '今天',
+        dayCost: '花费 {value}',
+        dayCredits: '积分 {value}',
+        noUsageToday: '今日还没有消耗记录。',
         byModel: '按模型',
         model: '模型',
         share: '占比',
@@ -140,6 +182,11 @@ window.__ModuleLoader__.load({
     function compact(value) {
       if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
       const abs = Math.abs(value)
+      if (activeLocale === 'zh') {
+        if (abs >= 1e8) return `${(value / 1e8).toFixed(2)}亿`
+        if (abs >= 1e4) return `${(value / 1e4).toFixed(2)}万`
+        return value.toLocaleString('en-US')
+      }
       if (abs >= 1e9) return `${(value / 1e9).toFixed(2)}B`
       if (abs >= 1e6) return `${(value / 1e6).toFixed(2)}M`
       if (abs >= 1e4) return `${(value / 1e3).toFixed(1)}K`
@@ -190,6 +237,40 @@ window.__ModuleLoader__.load({
       return `${symbol}${fixed}`
     }
 
+    /** One CNY figure for a cost or a cost per million tokens: always marked approximate. */
+    function costCny(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+      const digits = Math.abs(value) >= 1 ? 2 : 4
+      return `≈¥${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: digits })}`
+    }
+
+    function creditText(value, approximate) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+      const abs = Math.abs(value)
+      const digits = abs >= 0.01 ? 2 : 4
+      const text = value.toLocaleString('en-US', { minimumFractionDigits: abs >= 0.01 ? 2 : 0, maximumFractionDigits: digits })
+      return `${approximate === true ? '≈' : ''}${text}`
+    }
+
+    function providerLabel(provider) {
+      const name = String(provider ?? '')
+      if (name === 'deepseek-account') return 'DeepSeek'
+      if (name === 'workbuddy') return 'WorkBuddy'
+      if (name === 'trae') return 'Trae'
+      return name || '—'
+    }
+
+    function dayLabel(key, todayKey) {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(key ?? ''))
+      if (!match) return String(key ?? '')
+      const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+      const text = date.toLocaleDateString(activeLocale === 'zh' ? 'zh-CN' : 'en-US', {
+        month: 'short',
+        day: 'numeric',
+      })
+      return key === todayKey ? `${text} · ${t('todayTag')}` : text
+    }
+
     function mainWallet(balance) {
       if (!balance || balance.ok !== true) return null
       const normal = Array.isArray(balance.normal) ? balance.normal : null
@@ -224,6 +305,8 @@ window.__ModuleLoader__.load({
       summaryError: null,
       balance: null,
       balanceError: null,
+      /* Optional: account-level Trae credits from the Trae connector plugin. */
+      traeAccountCredits: null,
       updatedAt: 0,
     }
     const listeners = new Set()
@@ -241,6 +324,28 @@ window.__ModuleLoader__.load({
     const getState = () => state
 
     let inflight = null
+    let traeFetchAt = 0
+
+    function loadTraeCredits() {
+      if (typeof fetch !== 'function') return
+      if (Date.now() - traeFetchAt < 60_000) return
+      traeFetchAt = Date.now()
+      fetch(TRAE_USAGE_ROUTE, { credentials: 'same-origin', cache: 'no-store' })
+        .then((response) => (response && response.ok ? response.json() : null))
+        .then((data) => {
+          const account = data?.credits
+          if (account === null || account === undefined || typeof account.consumed !== 'number') return
+          if (!Number.isFinite(account.consumed)) return
+          setState({
+            traeAccountCredits: {
+              consumed: account.consumed,
+              total: typeof account.total === 'number' ? account.total : null,
+              available: typeof account.available === 'number' ? account.available : null,
+            },
+          })
+        })
+        .catch(() => {})
+    }
 
     function load(force) {
       if (inflight !== null && force !== true) return inflight
@@ -263,6 +368,14 @@ window.__ModuleLoader__.load({
             patch.balanceError = String(balance.reason?.message ?? balance.reason)
           }
           setState(patch)
+          if (
+            summary.status === 'fulfilled' &&
+            summary.value?.ok === true &&
+            Array.isArray(summary.value.byModel) &&
+            summary.value.byModel.some((row) => row?.provider === 'trae')
+          ) {
+            loadTraeCredits()
+          }
         })
         .finally(() => {
           inflight = null
@@ -332,19 +445,20 @@ window.__ModuleLoader__.load({
      * ------------------------------------------------------------------ */
 
     const CSS = `
-.dsur-entry{flex:0 1 auto;display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;box-sizing:border-box;margin-top:4px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.dsur-entry{flex:0 0 auto;display:flex;align-items:center;justify-content:flex-start;gap:6px;width:fit-content;min-width:0;max-width:100%;box-sizing:border-box;align-self:flex-start;margin:4px auto 0 0;padding:4px 7px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .dsur-entry:hover{background:var(--dsw-alias-bg-skeleton)}
-.dsur-entry[data-wide="false"]{width:32px;height:32px;padding:0;justify-content:center;position:relative}
+.dsur-entry[data-wide="false"]{width:32px;height:32px;padding:0;justify-content:flex-start;position:relative;margin-left:0}
 .dsur-entry__icon{flex:none;display:inline-flex;align-items:center;color:var(--dsw-alias-label-secondary)}
 .dsur-entry:hover .dsur-entry__icon{color:var(--dsw-alias-label-primary)}
-.dsur-entry__body{display:flex;flex-direction:column;min-width:0;line-height:1.3}
-.dsur-entry__money{font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dsur-entry__meta{font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsur-entry__body{display:inline-flex;flex-direction:row;align-items:center;gap:6px;min-width:0;line-height:1.3;white-space:nowrap}
+.dsur-entry__money{flex:none;font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dsur-entry__sep{flex:none;width:1px;height:10px;background:var(--dsw-alias-border-l1);opacity:.9}
+.dsur-entry__meta{min-width:0;font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dsur-entry__dot{position:absolute;top:1px;right:1px;width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-chart-messages);box-shadow:0 0 0 2px var(--dsw-alias-bg-layer-1)}
 .dsur-entry__dot[data-state="error"]{background:var(--dsw-alias-state-error-primary)}
 .dsur-entry:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .dsur-scrim{position:fixed;inset:0;z-index:998;background:transparent}
-.dsur-panel{position:fixed;z-index:999;box-sizing:border-box;display:flex;flex-direction:column;width:336px;max-width:calc(100vw - 24px);border-radius:14px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-overlay);box-shadow:0 18px 48px rgba(0,0,0,.32);color:var(--dsw-alias-label-primary);font:inherit;overflow:hidden}
+.dsur-panel{position:fixed;z-index:999;box-sizing:border-box;display:flex;flex-direction:column;width:360px;max-width:calc(100vw - 24px);border-radius:14px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-overlay);box-shadow:0 18px 48px rgba(0,0,0,.32);color:var(--dsw-alias-label-primary);font:inherit;overflow:hidden}
 .dsur-panel:focus{outline:none}
 .dsur-panel:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .dsur-panel__head{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none}
@@ -356,39 +470,64 @@ window.__ModuleLoader__.load({
 .dsur-iconbtn[data-busy="true"]{opacity:.5;pointer-events:none}
 .dsur-iconbtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .dsur-card{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:10px 12px}
+.dsur-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .dsur-card-title{margin:0 0 8px;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--dsw-alias-label-secondary)}
+.dsur-card-head .dsur-card-title{margin:0}
+.dsur-linkbtn{flex:none;display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:11px;font-weight:500;line-height:1;text-decoration:none;white-space:nowrap}
+.dsur-linkbtn:hover{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}
+.dsur-linkbtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .dsur-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px}
 .dsur-stat{display:flex;flex-direction:column;gap:2px;min-width:0}
 .dsur-stat-label{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dsur-stat-value{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dsur-stat-note{font-size:10px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsur-details{margin-top:9px;padding-top:7px;border-top:1px solid var(--dsw-alias-border-l1)}
+.dsur-details > summary{cursor:pointer;font-size:11px;color:var(--dsw-alias-label-secondary);list-style:none;display:flex;align-items:center;gap:4px;user-select:none}
+.dsur-details > summary::-webkit-details-marker{display:none}
+.dsur-details > summary::before{content:'▸';font-size:10px;display:inline-block}
+.dsur-details[open] > summary::before{content:'▾'}
+.dsur-details > summary:hover{color:var(--dsw-alias-label-primary)}
+.dsur-details > summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px;border-radius:4px}
+.dsur-details[open] > summary{margin-bottom:8px}
 .dsur-wallets{display:flex;flex-direction:column;gap:6px}
 .dsur-wallet{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
-.dsur-wallet.bonus{border-style:dashed}
+.dsur-wallet--bonus{border-style:dashed}
 .dsur-wallet-label{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .dsur-wallet-value{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
-.dsur-wallet.bonus .dsur-wallet-value{color:var(--dsw-alias-state-success-primary)}
+.dsur-wallet--bonus .dsur-wallet-value{color:var(--dsw-alias-state-success-primary)}
 .dsur-notice{font-size:11px;color:var(--dsw-alias-label-secondary);word-break:break-word}
 .dsur-notice.error{color:var(--dsw-alias-state-error-primary)}
-.dsur-chart{display:flex;align-items:flex-end;gap:2px;height:56px;padding-top:4px}
-.dsur-bar{flex:1 1 0;min-width:0;border-radius:2px 2px 0 0;background:var(--dsw-alias-brand-primary);opacity:.85}
-.dsur-bar:hover{opacity:1}
+.dsur-chart-summary{font-size:10px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;margin:0 0 6px;line-height:1.4}
+.dsur-chart{display:flex;align-items:flex-end;gap:3px;height:62px;padding:4px 2px 0}
+.dsur-bar{flex:1 1 0;min-width:0;display:block;padding:0;border:0;border-radius:3px 3px 0 0;background:var(--dsw-alias-brand-primary);opacity:.72;cursor:pointer;transition:opacity .1s ease}
+.dsur-bar:hover,.dsur-bar[data-active="true"]{opacity:1}
 .dsur-bar.empty{background:var(--dsw-alias-border-l1);opacity:1}
+.dsur-bar:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .dsur-axis{display:flex;justify-content:space-between;gap:8px;margin-top:4px;font-size:10px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
-.dsur-table{width:100%;border-collapse:collapse;font-size:11px}
-.dsur-table th{text-align:left;font-weight:500;color:var(--dsw-alias-label-secondary);padding:2px 4px;border-bottom:1px solid var(--dsw-alias-border-l1);white-space:nowrap}
-.dsur-table td{padding:4px;border-bottom:1px solid var(--dsw-alias-border-l1);font-variant-numeric:tabular-nums}
-.dsur-table tr:last-child td{border-bottom:0}
-.dsur-table td.num,.dsur-table th.num{text-align:right}
-.dsur-model-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
-.dsur-provider{font-size:10px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
-.dsur-track{height:4px;border-radius:2px;background:var(--dsw-alias-border-l1);overflow:hidden}
+.dsur-day{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 10px;margin-top:8px;padding:6px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;font-size:11px;font-variant-numeric:tabular-nums;line-height:1.45}
+.dsur-day__date{font-weight:600;color:var(--dsw-alias-label-primary);white-space:nowrap}
+.dsur-day__metric{color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.dsur-day__metric strong{color:var(--dsw-alias-label-primary);font-weight:600}
+.dsur-chart-hint{margin-top:5px;font-size:10px;color:var(--dsw-alias-label-secondary);line-height:1.4}
+.dsur-models{display:flex;flex-direction:column}
+.dsur-model{padding:8px 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dsur-model:first-child{padding-top:0}
+.dsur-model:last-child{border-bottom:0;padding-bottom:0}
+.dsur-model__top{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+.dsur-model__identity{display:flex;align-items:baseline;gap:6px;min-width:0;flex:1 1 auto}
+.dsur-model__name{font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.dsur-provider{flex:none;font-size:10px;line-height:15px;padding:0 5px;border-radius:4px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-skeleton);white-space:nowrap}
+.dsur-model__share{flex:none;font-size:11px;font-weight:600;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dsur-track{height:4px;border-radius:2px;background:var(--dsw-alias-border-l1);overflow:hidden;margin:5px 0 6px}
 .dsur-track > i{display:block;height:100%;border-radius:2px;background:var(--dsw-alias-brand-primary)}
+.dsur-model__metrics{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.dsur-metric{white-space:nowrap}
+.dsur-metric strong{color:var(--dsw-alias-label-primary);font-weight:600}
+.dsur-metric--muted{opacity:.8}
+.dsur-note{margin-top:8px;font-size:10px;line-height:1.45;color:var(--dsw-alias-label-secondary);word-break:break-word}
 .dsur-skeleton{height:64px;border-radius:8px;border:1px solid color-mix(in srgb, currentColor 14%, transparent);background:color-mix(in srgb, currentColor 7%, transparent);animation:dsur-pulse 1.4s ease-in-out infinite}
 @keyframes dsur-pulse{0%,100%{opacity:.35}50%{opacity:1}}
 @media (prefers-reduced-motion:reduce){.dsur-skeleton{animation:none}}
-.dsur-cta{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:11px;text-decoration:none;white-space:nowrap;cursor:pointer}
-.dsur-cta:hover{border-color:var(--dsw-alias-border-l2)}
 `
 
     function installStyles() {
@@ -529,6 +668,7 @@ window.__ModuleLoader__.load({
               'span',
               { className: 'dsur-entry__body' },
               h('span', { className: 'dsur-entry__money' }, moneyText),
+              h('span', { className: 'dsur-entry__sep', 'aria-hidden': 'true' }),
               h('span', { className: 'dsur-entry__meta' }, metaText),
             )
           : todayTokens > 0 || dotState === 'error'
@@ -571,7 +711,7 @@ window.__ModuleLoader__.load({
                     'div',
                     {
                       key: `${wallet.kind ?? 'x'}-${wallet.currency ?? 'x'}-${index}`,
-                      className: isBonus(wallet, index) ? 'dsur-wallet bonus' : 'dsur-wallet',
+                      className: isBonus(wallet, index) ? 'dsur-wallet dsur-wallet--bonus' : 'dsur-wallet',
                     },
                     h('span', { className: 'dsur-wallet-label' }, isBonus(wallet, index) ? t('balanceBonus') : t('balanceNormal')),
                     h('span', { className: 'dsur-wallet-value' }, money(wallet.balance, wallet.currency)),
@@ -589,92 +729,352 @@ window.__ModuleLoader__.load({
         body = h('div', { className: 'dsur-notice error' }, text)
       }
 
-      return h('section', { className: 'dsur-card' }, h('h2', { className: 'dsur-card-title' }, t('balance')), body)
+      return h(
+        'section',
+        { className: 'dsur-card' },
+        h(
+          'div',
+          { className: 'dsur-card-head' },
+          h('h2', { className: 'dsur-card-title' }, t('balance')),
+          h(
+            'a',
+            {
+              className: 'dsur-linkbtn',
+              href: RECHARGE_URL,
+              target: '_blank',
+              rel: 'noreferrer',
+              title: t('rechargeTitle'),
+            },
+            t('recharge'),
+          ),
+        ),
+        body,
+      )
     }
 
-    function TrendCard({ days }) {
+    function TrendCard({ days, dayModels, allModels, traeAccountCredits }) {
       const byDay = new Map((Array.isArray(days) ? days : []).map((entry) => [entry.day, entry]))
+      const modelsByDay = new Map()
+      for (const row of Array.isArray(dayModels) ? dayModels : []) {
+        const list = modelsByDay.get(row.day)
+        if (list === undefined) modelsByDay.set(row.day, [row])
+        else list.push(row)
+      }
       const series = []
       const now = new Date()
       for (let offset = CHART_DAYS - 1; offset >= 0; offset -= 1) {
         const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset)
         const key = localDay(date.getTime())
         const entry = byDay.get(key)
-        series.push({ key, total: entry?.totalTokens ?? 0 })
+        const rows = modelsByDay.get(key) ?? []
+        /* The same allocation as the two usage cards: Trae's account credit
+           snapshot has no per-day ledger here, so keep the daily readout on
+           the same estimate basis instead of showing a different total. */
+        const built =
+          rows.length > 0
+            ? buildModelRows(rows, entry ?? { totalTokens: 0 }, { allModels, traeAccountCredits })
+            : null
+        const creditSum = built
+          ? built.rows.reduce((sum, row) => sum + (row.hasCredits ? row.credits : 0), 0)
+          : (entry?.credits ?? 0)
+        const creditApprox = built ? built.rows.some((row) => row.hasCredits && row.creditApprox) : false
+        series.push({
+          key,
+          total: entry?.totalTokens ?? 0,
+          costCny: entry?.costCny ?? 0,
+          credits: creditSum,
+          creditApprox,
+          events: entry?.events ?? 0,
+        })
       }
       const peak = series.reduce((max, point) => Math.max(max, point.total), 0)
+      const total = series.reduce((sum, point) => sum + point.total, 0)
+      const todayKey = localDay(Date.now())
+      const [active, setActive] = useState(null)
+      const selectedIndex =
+        typeof active === 'number' && active >= 0 && active < series.length ? active : series.length - 1
+      const selected = series[selectedIndex]
+
+      const readout = (point) => {
+        const parts = [`${dayLabel(point.key, todayKey)} · ${compact(point.total)} Token`]
+        if (point.costCny > 0) parts.push(costCny(point.costCny))
+        if (point.credits > 0) parts.push(`${creditText(point.credits, point.creditApprox)} ${t('credits')}`)
+        if (point.events > 0) parts.push(t('events', { count: exact(point.events) }))
+        return parts.join(' · ')
+      }
 
       return h(
         'section',
         { className: 'dsur-card' },
         h('h2', { className: 'dsur-card-title' }, t('trend', { days: CHART_DAYS })),
         h(
+          'p',
+          { className: 'dsur-chart-summary' },
+          t('trendSummary', {
+            days: CHART_DAYS,
+            total: compact(total),
+            avg: compact(Math.round(total / CHART_DAYS)),
+          }),
+        ),
+        h(
           'div',
-          { className: 'dsur-chart' },
-          series.map((point) =>
-            h('div', {
+          { className: 'dsur-chart', role: 'group', 'aria-label': t('trend', { days: CHART_DAYS }) },
+          series.map((point, index) =>
+            h('button', {
               key: point.key,
+              type: 'button',
               className: point.total > 0 ? 'dsur-bar' : 'dsur-bar empty',
-              style: { height: peak > 0 ? `${Math.max(2, (point.total / peak) * 100)}%` : '2px' },
-              title: `${point.key} · ${exact(point.total)}`,
+              style: { height: peak > 0 ? `${Math.max(2, (point.total / peak) * 100)}%` : '3px' },
+              'data-active': index === selectedIndex ? 'true' : 'false',
+              'aria-pressed': index === selectedIndex ? 'true' : 'false',
+              'aria-label': readout(point),
+              title: readout(point),
+              onMouseEnter: () => setActive(index),
+              onFocus: () => setActive(index),
+              onClick: () => setActive(index),
             }),
           ),
         ),
         h(
           'div',
           { className: 'dsur-axis' },
-          h('span', null, series[0]?.key ?? ''),
-          h('span', null, `peak ${compact(peak)}`),
-          h('span', null, series[series.length - 1]?.key ?? ''),
+          h('span', null, dayLabel(series[0]?.key, '')),
+          h('span', { title: `${exact(peak)} Token` }, t('peak', { value: compact(peak) })),
+          h('span', null, dayLabel(series[series.length - 1]?.key, '')),
         ),
+        h(
+          'div',
+          { className: 'dsur-day', 'aria-live': 'polite' },
+          h('span', { className: 'dsur-day__date' }, dayLabel(selected.key, todayKey)),
+          h(
+            'span',
+            { className: 'dsur-day__metric', title: `${exact(selected.total)} Token` },
+            `${t('usage')} `,
+            h('strong', null, compact(selected.total)),
+          ),
+          selected.costCny > 0
+            ? h('span', { className: 'dsur-day__metric' }, t('dayCost', { value: costCny(selected.costCny) }))
+            : null,
+          selected.credits > 0
+            ? h(
+                'span',
+                { className: 'dsur-day__metric' },
+                t('dayCredits', { value: creditText(selected.credits, selected.creditApprox) }),
+              )
+            : null,
+          h(
+            'span',
+            { className: 'dsur-day__metric' },
+            t('events', { count: exact(selected.events) }),
+          ),
+        ),
+        h('div', { className: 'dsur-chart-hint' }, t('chartHint')),
       )
     }
 
-    function ModelTable({ models, total }) {
-      if (models.length === 0) return h('div', { className: 'dsur-notice' }, t('noData'))
+    /**
+     * Turn a Host model bucket into one presentation row.
+     *
+     * DeepSeek account usage gets an estimated CNY cost. WorkBuddy carries
+     * `workbuddyCredits` per response, so its credits only cover steps that
+     * actually reported the field. Trae's Host log does not carry credits at
+     * all; when the optional Trae account snapshot is available, its lifetime
+     * consumption is spread by token share and explicitly marked approximate.
+     */
+    function buildModelRows(models, totals, options) {
+      const rows = Array.isArray(models) ? models : []
+      const allModels = Array.isArray(options?.allModels) ? options.allModels : rows
+      const account = options?.traeAccountCredits ?? null
+      const periodTokens = Number(totals?.totalTokens) || 0
+      const allTraeTokens = allModels
+        .filter((row) => row?.provider === 'trae')
+        .reduce((sum, row) => sum + (Number(row.totalTokens) || 0), 0)
+      const traeAccountUsable =
+        account !== null &&
+        account !== undefined &&
+        typeof account.consumed === 'number' &&
+        Number.isFinite(account.consumed) &&
+        account.consumed >= 0 &&
+        allTraeTokens > 0
+
+      let coveredEvents = 0
+      let totalEvents = 0
+      let hasCost = false
+      let hasEstimatedCredits = false
+      let hasReportedCredits = false
+
+      const decorated = rows.map((row) => {
+        const provider = typeof row.provider === 'string' ? row.provider : 'unknown'
+        const model = typeof row.model === 'string' ? row.model : 'unknown'
+        const totalTokens = Number(row.totalTokens) || 0
+        const events = Number(row.events) || 0
+        const share = periodTokens > 0 ? (totalTokens / periodTokens) * 100 : 0
+
+        const priced = Number(row.pricedEvents) || 0
+        const pricedTokens = Number(row.pricedTokens) || 0
+        const cost = Number(row.costCny) || 0
+        const avgCost = priced > 0 && pricedTokens > 0 ? (cost * 1e6) / pricedTokens : null
+        if (priced > 0) hasCost = true
+
+        let creditValue = Number(row.credits) || 0
+        let creditTokens = Number(row.creditTokens) || 0
+        const creditEvents = Number(row.creditEvents) || 0
+        let creditApprox = false
+        let creditEstimated = false
+        let hasCredits = creditEvents > 0
+
+        if (creditEvents > 0 && !creditEstimated) {
+          hasReportedCredits = true
+          if (creditEvents < events) {
+            coveredEvents += creditEvents
+            totalEvents += events
+          }
+        }
+
+        if (!hasCredits && provider === 'trae' && traeAccountUsable && totalTokens > 0) {
+          creditValue = (account.consumed * totalTokens) / allTraeTokens
+          creditTokens = totalTokens
+          creditApprox = true
+          creditEstimated = true
+          hasCredits = true
+          hasEstimatedCredits = true
+        }
+
+        const avgCredits = hasCredits && creditTokens > 0 ? (creditValue * 1e6) / creditTokens : null
+        const creditTitle = creditEstimated
+          ? t('creditEstimateNote')
+          : creditEvents > 0 && creditEvents < events
+            ? t('creditCoverageNote', { covered: creditEvents, total: events })
+            : undefined
+
+        return {
+          key: `${provider}/${model}`,
+          provider,
+          model,
+          totalTokens,
+          events,
+          share,
+          hasCost: priced > 0,
+          cost,
+          avgCost,
+          hasCredits,
+          credits: creditValue,
+          creditApprox,
+          creditEstimated,
+          creditEvents,
+          avgCredits,
+          creditTitle,
+        }
+      })
+
+      return {
+        rows: decorated,
+        hasCost,
+        hasEstimatedCredits,
+        hasReportedCredits,
+        coveredEvents,
+        totalEvents,
+      }
+    }
+
+    function ModelBreakdown({ models, totals, allModels, emptyText }) {
+      useLocale()
+      const snapshot = useSnapshot()
+      const data = buildModelRows(models, totals, {
+        allModels,
+        traeAccountCredits: snapshot.traeAccountCredits,
+      })
+      if (data.rows.length === 0) return h('div', { className: 'dsur-notice' }, emptyText ?? t('noData'))
+
+      const notes = []
+      if (data.hasCost) notes.push(t('costEstimateNote'))
+      if (data.hasEstimatedCredits) notes.push(t('creditEstimateNote'))
+      if (data.coveredEvents > 0 && data.coveredEvents < data.totalEvents) {
+        notes.push(t('creditCoverageNote', { covered: data.coveredEvents, total: data.totalEvents }))
+      }
 
       return h(
-        'table',
-        { className: 'dsur-table' },
+        React.Fragment,
+        null,
         h(
-          'thead',
-          null,
-          h(
-            'tr',
-            null,
-            h('th', null, t('model')),
-            h('th', { className: 'num' }, t('totalTokens')),
-            h('th', { className: 'num' }, t('share')),
-          ),
-        ),
-        h(
-          'tbody',
-          null,
-          models.map((model) => {
-            const share = total > 0 ? (model.totalTokens / total) * 100 : 0
-            return h(
-              'tr',
-              { key: `${model.provider}/${model.model}` },
+          'div',
+          { className: 'dsur-models' },
+          data.rows.map((row) =>
+            h(
+              'div',
+              { className: 'dsur-model', key: row.key },
               h(
-                'td',
-                null,
-                h('div', { className: 'dsur-model-name', title: model.model }, model.model),
-                h('div', { className: 'dsur-provider', title: model.provider }, model.provider),
-              ),
-              h('td', { className: 'num', title: exact(model.totalTokens) }, compact(model.totalTokens)),
-              h(
-                'td',
-                { className: 'num' },
+                'div',
+                { className: 'dsur-model__top' },
                 h(
                   'div',
-                  { style: { display: 'flex', alignItems: 'center', gap: '6px', justifyContent: 'flex-end' } },
-                  h('div', { className: 'dsur-track', style: { flex: '1 1 32px', maxWidth: '48px' } }, h('i', { style: { width: `${Math.max(share, 0.6)}%` } })),
-                  h('span', { style: { minWidth: '34px' } }, `${share.toFixed(1)}%`),
+                  { className: 'dsur-model__identity' },
+                  h('span', { className: 'dsur-model__name', title: `${row.provider}/${row.model}` }, row.model),
+                  h('span', { className: 'dsur-provider', title: row.provider }, providerLabel(row.provider)),
+                ),
+                h(
+                  'span',
+                  { className: 'dsur-model__share', title: `${t('share')} ${row.share.toFixed(1)}%` },
+                  `${row.share.toFixed(1)}%`,
                 ),
               ),
-            )
-          }),
+              h(
+                'div',
+                { className: 'dsur-track', 'aria-hidden': 'true' },
+                h('i', { style: { width: row.totalTokens > 0 ? `${Math.max(row.share, 1.5)}%` : '0%' } }),
+              ),
+              h(
+                'div',
+                { className: 'dsur-model__metrics' },
+                h(
+                  'span',
+                  { className: 'dsur-metric', title: `${t('usage')} ${exact(row.totalTokens)} Token` },
+                  `${t('usage')} `,
+                  h('strong', null, compact(row.totalTokens)),
+                ),
+                row.hasCost
+                  ? h(
+                      'span',
+                      { className: 'dsur-metric', title: t('costEstimateNote') },
+                      `${t('spend')} `,
+                      h('strong', null, costCny(row.cost)),
+                    )
+                  : null,
+                row.hasCost && row.avgCost !== null
+                  ? h(
+                      'span',
+                      { className: 'dsur-metric', title: t('costEstimateNote') },
+                      t('avgCost', { value: costCny(row.avgCost) }),
+                    )
+                  : null,
+                row.hasCredits
+                  ? h(
+                      'span',
+                      { className: 'dsur-metric', title: row.creditTitle },
+                      `${t('credits')} `,
+                      h('strong', null, creditText(row.credits, row.creditApprox)),
+                    )
+                  : row.provider === 'trae' || row.provider === 'workbuddy'
+                    ? h('span', { className: 'dsur-metric dsur-metric--muted' }, t('creditsMissing'))
+                    : null,
+                row.hasCredits && row.avgCredits !== null
+                  ? h(
+                      'span',
+                      { className: 'dsur-metric', title: row.creditTitle },
+                      t('avgCredits', { value: creditText(row.avgCredits, row.creditApprox) }),
+                    )
+                  : null,
+              ),
+            ),
+          ),
         ),
+        notes.length > 0
+          ? h(
+              'div',
+              { className: 'dsur-note' },
+              notes.join(' '),
+            )
+          : null,
       )
     }
 
@@ -707,7 +1107,9 @@ window.__ModuleLoader__.load({
       const summary = snapshot.summary
       const totals = summary?.totals ?? null
       const byDay = Array.isArray(summary?.byDay) ? summary.byDay : []
+      const byDayModels = Array.isArray(summary?.byDayModels) ? summary.byDayModels : []
       const byModel = Array.isArray(summary?.byModel) ? summary.byModel : []
+      const todayByModel = Array.isArray(summary?.todayByModel) ? summary.todayByModel : []
       const todayKey = localDay(Date.now())
       const today = byDay.find((entry) => entry.day === todayKey)
       const sum = (rows) => rows.reduce((acc, row) => acc + (row.totalTokens ?? 0), 0)
@@ -720,7 +1122,7 @@ window.__ModuleLoader__.load({
       const viewportWidth = typeof window === 'undefined' ? 1280 : window.innerWidth || 1280
       const viewportHeight = typeof window === 'undefined' ? 800 : window.innerHeight || 800
       const compactView = viewportWidth < 760
-      const width = compactView ? Math.max(240, viewportWidth - 16) : Math.min(336, viewportWidth - 24)
+      const width = compactView ? Math.max(240, viewportWidth - 16) : Math.min(PANEL_WIDTH, viewportWidth - 24)
       const gutters = 8
       const beside = anchor ? anchor.right + gutters : gutters
       const above = anchor ? Math.max(gutters, viewportHeight - anchor.top + gutters) : 72
@@ -731,7 +1133,7 @@ window.__ModuleLoader__.load({
           ? beside
           : Math.max(gutters, Math.min(anchor ? anchor.left : 12, viewportWidth - width - gutters))
       const bottom = compactView ? gutters : above
-      const maxHeight = Math.max(200, Math.min(viewportHeight * (compactView ? 0.62 : 0.72), viewportHeight - bottom - 12))
+      const maxHeight = Math.max(200, Math.min(viewportHeight * (compactView ? 0.72 : 0.78), viewportHeight - bottom - 12))
 
       const busy = snapshot.status === 'loading'
 
@@ -797,43 +1199,53 @@ window.__ModuleLoader__.load({
               : h(
                   'section',
                   { className: 'dsur-card' },
-                  h('h2', { className: 'dsur-card-title' }, t('totalTokens')),
+                  h('h2', { className: 'dsur-card-title' }, t('totalSpend')),
+                  h(ModelBreakdown, { models: byModel, totals, allModels: byModel }),
                   h(
-                    'div',
-                    { className: 'dsur-grid' },
-                    h(Stat, { label: t('totalTokens'), value: compact(totals?.totalTokens), note: exact(totals?.totalTokens) }),
-                    h(Stat, { label: t('inputTokens'), value: compact(totals?.inputTokens), note: exact(totals?.inputTokens) }),
-                    h(Stat, { label: t('outputTokens'), value: compact(totals?.outputTokens), note: exact(totals?.outputTokens) }),
-                    h(Stat, { label: t('cacheRead'), value: compact(totals?.cacheReadTokens), note: exact(totals?.cacheReadTokens) }),
-                    h(Stat, { label: t('cacheHitRate'), value: cacheHit }),
-                    h(Stat, { label: t('sessions'), value: exact(summary?.sessions) }),
-                    h(Stat, { label: t('today'), value: compact(today?.totalTokens ?? 0), note: exact(today?.totalTokens ?? 0) }),
-                    h(Stat, {
-                      label: t('last7'),
-                      value: compact(sum(byDay.filter((entry) => entry.day >= localDay(Date.now() - 6 * 86_400_000)))),
-                    }),
-                    h(Stat, {
-                      label: t('last30'),
-                      value: compact(sum(byDay.filter((entry) => entry.day >= localDay(Date.now() - 29 * 86_400_000)))),
-                    }),
-                    h(Stat, { label: t('lastActivity'), value: dayText(summary?.lastActivityAt) }),
+                    'details',
+                    { className: 'dsur-details' },
+                    h('summary', null, t('breakdown')),
+                    h(
+                      'div',
+                      { className: 'dsur-grid' },
+                      h(Stat, { label: t('inputTokens'), value: compact(totals?.inputTokens), note: exact(totals?.inputTokens) }),
+                      h(Stat, { label: t('outputTokens'), value: compact(totals?.outputTokens), note: exact(totals?.outputTokens) }),
+                      h(Stat, { label: t('cacheRead'), value: compact(totals?.cacheReadTokens), note: exact(totals?.cacheReadTokens) }),
+                      h(Stat, { label: t('cacheHitRate'), value: cacheHit }),
+                      h(Stat, { label: t('sessions'), value: exact(summary?.sessions) }),
+                      h(Stat, {
+                        label: t('last7'),
+                        value: compact(sum(byDay.filter((entry) => entry.day >= localDay(Date.now() - 6 * 86_400_000)))),
+                      }),
+                      h(Stat, {
+                        label: t('last30'),
+                        value: compact(sum(byDay.filter((entry) => entry.day >= localDay(Date.now() - 29 * 86_400_000)))),
+                      }),
+                      h(Stat, { label: t('lastActivity'), value: dayText(summary?.lastActivityAt) }),
+                    ),
                   ),
                 ),
-            summary === null ? null : h(TrendCard, { days: byDay }),
             summary === null
               ? null
               : h(
                   'section',
                   { className: 'dsur-card' },
-                  h('h2', { className: 'dsur-card-title' }, t('byModel')),
-                  h(ModelTable, { models: byModel, total: totals?.totalTokens ?? 0 }),
+                  h('h2', { className: 'dsur-card-title' }, t('todaySpend')),
+                  h(ModelBreakdown, {
+                    models: todayByModel,
+                    totals: today ?? { totalTokens: 0 },
+                    allModels: byModel,
+                    emptyText: t('noUsageToday'),
+                  }),
                 ),
-            summary !== null && byModel.length === 0 ? h('div', { className: 'dsur-notice' }, t('empty')) : null,
-            h(
-              'a',
-              { className: 'dsur-cta', href: USAGE_PAGE, target: '_blank', rel: 'noreferrer' },
-              t('openUsage'),
-            ),
+            summary === null
+              ? null
+              : h(TrendCard, {
+                  days: byDay,
+                  dayModels: byDayModels,
+                  allModels: byModel,
+                  traeAccountCredits: snapshot.traeAccountCredits,
+                }),
           ),
         ),
       )
@@ -882,6 +1294,10 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('shell.overlay', () =>
         ctx.slots.register({ name: 'shell.overlay', id: `${NS}-panel`, order: 40 }, Panel),
       )
+
+      /* The footer is readable before the panel is ever opened, so warm the
+         shared store at activation rather than waiting for the first click. */
+      load(false).catch(() => {})
     }
 
     return { inject, apply }
