@@ -1,15 +1,30 @@
+/**
+ * Usage radar — Client half.
+ *
+ * Two slots, exactly like the reference balance widget:
+ *   - `sidebar.footer.action` renders the compact entry pinned to the bottom of
+ *     the sidebar: wallet icon, current balance, today's token count.
+ *   - `shell.overlay` renders the floating panel the entry opens.
+ *
+ * The Client exposes no global style service, so the stylesheet is appended to
+ * `document.head` from an effect and removed on disposal.
+ */
 window.__ModuleLoader__.load({
   id: 'dsh-usage-radar',
   factory: (require) => {
     const React = require('react')
     const h = React.createElement
+    const { useEffect, useState } = React
 
     const NS = 'usage-radar'
     const SUMMARY_ROUTE = '/plugins/usage-radar/summary'
     const BALANCE_ROUTE = '/plugins/usage-radar/balance'
-    const REFRESH_OPEN_MS = 30_000
     const USAGE_PAGE = 'https://platform.deepseek.com/usage'
-    const CHART_DAYS = 30
+    const CHART_DAYS = 14
+    const STALE_MS = 30_000
+    const PANEL_ID = 'usage-radar-panel'
+    const PANEL_TITLE_ID = 'usage-radar-panel-title'
+    const STYLE_ID = 'dsh-usage-radar-style'
 
     /* ------------------------------------------------------------------ *
      * Copy
@@ -23,6 +38,10 @@ window.__ModuleLoader__.load({
         refresh: 'Refresh',
         refreshing: 'Reading…',
         updated: 'Updated {time}',
+        close: 'Close',
+        loading: 'Reading…',
+        failed: 'Read failed',
+        stale: ' · stale',
         balance: 'Account balance',
         balanceSignedOut: 'Not signed in — sign in to read the balance.',
         balanceUnavailable: 'Balance service unavailable in this build.',
@@ -47,7 +66,7 @@ window.__ModuleLoader__.load({
         noData: 'No usage recorded yet.',
         loadFailed: 'Could not read usage: {message}',
         events: '{count} steps',
-        empty: 'Run a turn and this page fills in.',
+        empty: 'Run a turn and this panel fills in.',
       },
       zh: {
         entryTitle: '用量雷达',
@@ -56,6 +75,10 @@ window.__ModuleLoader__.load({
         refresh: '刷新',
         refreshing: '读取中…',
         updated: '更新于 {time}',
+        close: '关闭',
+        loading: '读取中…',
+        failed: '读取失败',
+        stale: ' · 数据已过期',
         balance: '账户余额',
         balanceSignedOut: '未登录——登录后即可显示余额。',
         balanceUnavailable: '当前版本没有提供余额服务。',
@@ -140,7 +163,7 @@ window.__ModuleLoader__.load({
     }
 
     function clockText(iso) {
-      if (typeof iso !== 'string') return '—'
+      if (typeof iso !== 'number' && typeof iso !== 'string') return '—'
       const date = new Date(iso)
       if (Number.isNaN(date.getTime())) return '—'
       return date.toLocaleTimeString(activeLocale === 'zh' ? 'zh-CN' : 'en-US', {
@@ -167,6 +190,15 @@ window.__ModuleLoader__.load({
       return `${symbol}${fixed}`
     }
 
+    function mainWallet(balance) {
+      if (!balance || balance.ok !== true) return null
+      const normal = Array.isArray(balance.normal) ? balance.normal : null
+      if (normal && normal.length > 0) return normal[0]
+      const wallets = Array.isArray(balance.wallets) ? balance.wallets : []
+      const first = wallets.find((wallet) => wallet.kind !== 'bonus')
+      return first ?? wallets[0] ?? null
+    }
+
     /* ------------------------------------------------------------------ *
      * Data
      * ------------------------------------------------------------------ */
@@ -177,70 +209,122 @@ window.__ModuleLoader__.load({
       return await response.json()
     }
 
-    function useSummary() {
-      const [state, setState] = React.useState({ status: 'loading', data: null, error: null })
-      const [tick, setTick] = React.useState(0)
-      const alive = React.useRef(true)
+    /* ------------------------------------------------------------------ *
+     * Shared store — the footer entry and the overlay panel are two slots,
+     * so they cannot share React state through a parent.
+     * ------------------------------------------------------------------ */
 
-      React.useEffect(() => {
-        alive.current = true
-        return () => {
-          alive.current = false
-        }
-      }, [])
+    let clientCtx = null
+    let state = {
+      open: false,
+      wide: true,
+      anchor: null,
+      status: 'idle',
+      summary: null,
+      summaryError: null,
+      balance: null,
+      balanceError: null,
+      updatedAt: 0,
+    }
+    const listeners = new Set()
 
-      React.useEffect(() => {
-        let cancelled = false
-        setState((previous) => ({ ...previous, status: previous.data ? 'refreshing' : 'loading', error: null }))
-        readJson(SUMMARY_ROUTE)
-          .then((body) => {
-            if (cancelled || !alive.current) return
-            if (body?.ok !== true) throw new Error(body?.message ?? body?.reason ?? 'unknown')
-            setState({ status: 'ready', data: body, error: null })
-          })
-          .catch((error) => {
-            if (cancelled || !alive.current) return
-            setState((previous) => ({ status: 'error', data: previous.data, error: String(error?.message ?? error) }))
-          })
-        return () => {
-          cancelled = true
-        }
-      }, [tick])
-
-      React.useEffect(() => {
-        const timer = setInterval(() => setTick((value) => value + 1), REFRESH_OPEN_MS)
-        return () => clearInterval(timer)
-      }, [])
-
-      return { ...state, refresh: () => setTick((value) => value + 1) }
+    function setState(patch) {
+      state = { ...state, ...patch }
+      for (const listener of [...listeners]) listener()
     }
 
-    function useBalance() {
-      const [state, setState] = React.useState({ status: 'loading', data: null })
-      const [tick, setTick] = React.useState(0)
+    function subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
 
-      React.useEffect(() => {
-        let cancelled = false
-        readJson(BALANCE_ROUTE)
-          .then((body) => {
-            if (cancelled) return
-            setState({ status: 'ready', data: body })
-          })
-          .catch(() => {
-            if (cancelled) return
-            setState({ status: 'error', data: { ok: false, reason: 'error' } })
-          })
-        return () => {
-          cancelled = true
+    const getState = () => state
+
+    let inflight = null
+
+    function load(force) {
+      if (inflight !== null && force !== true) return inflight
+      setState({ status: 'loading' })
+      inflight = Promise.allSettled([readJson(SUMMARY_ROUTE), readJson(BALANCE_ROUTE)])
+        .then(([summary, balance]) => {
+          const patch = { status: 'ready', updatedAt: Date.now() }
+          if (summary.status === 'fulfilled' && summary.value?.ok === true) {
+            patch.summary = summary.value
+            patch.summaryError = null
+          } else {
+            const reason =
+              summary.status === 'rejected' ? summary.reason : new Error(summary.value?.message ?? 'unknown')
+            patch.summaryError = String(reason?.message ?? reason)
+          }
+          if (balance.status === 'fulfilled') {
+            patch.balance = balance.value
+            patch.balanceError = null
+          } else {
+            patch.balanceError = String(balance.reason?.message ?? balance.reason)
+          }
+          setState(patch)
+        })
+        .finally(() => {
+          inflight = null
+        })
+      return inflight
+    }
+
+    function toggleEntry(event, wide) {
+      const rect = event.currentTarget.getBoundingClientRect()
+      /* The entry is content-sized, so hang the panel off the sidebar column it
+         sits in. Only ancestors that still look like a sidebar count: a
+         full-width shell row would push the panel off-screen. */
+      let columnRight = rect.right
+      let node = event.currentTarget.parentElement
+      for (let depth = 0; node && depth < 8; depth += 1) {
+        const bounds = node.getBoundingClientRect()
+        if (bounds.width > 520) break
+        if (bounds.right > columnRight + 16) {
+          columnRight = bounds.right
+          break
         }
-      }, [tick])
+        node = node.parentElement
+      }
+      const next = !state.open
+      setState({
+        open: next,
+        wide,
+        anchor: next
+          ? { left: rect.left, right: columnRight, top: rect.top, bottom: rect.bottom, width: rect.width }
+          : state.anchor,
+      })
+      if (next) load(Date.now() - state.updatedAt > STALE_MS)
+    }
 
-      React.useEffect(() => {
-        const timer = setInterval(() => setTick((value) => value + 1), REFRESH_OPEN_MS * 2)
-        return () => clearInterval(timer)
+    const nativeSyncExternalStore = React.useSyncExternalStore
+
+    function useSyncExternalStoreFallback(subscribeToStore, getSnapshot) {
+      const [value, setValue] = useState(getSnapshot)
+      useEffect(() => {
+        const check = () => setValue(getSnapshot())
+        check()
+        return subscribeToStore(check)
+      }, [subscribeToStore, getSnapshot])
+      return value
+    }
+
+    const useStore =
+      typeof nativeSyncExternalStore === 'function' ? nativeSyncExternalStore : useSyncExternalStoreFallback
+
+    function useSnapshot() {
+      return useStore(subscribe, getState)
+    }
+
+    function useLocale() {
+      const [, force] = useState(0)
+      useEffect(() => {
+        const listener = () => force((value) => value + 1)
+        localeListeners.add(listener)
+        return () => {
+          localeListeners.delete(listener)
+        }
       }, [])
-
-      return state
     }
 
     /* ------------------------------------------------------------------ *
@@ -248,242 +332,81 @@ window.__ModuleLoader__.load({
      * ------------------------------------------------------------------ */
 
     const CSS = `
-.dsur-page {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 24px clamp(16px, 4vw, 40px) 48px;
-  /* The slot wrapper uses display:contents, so this element is a flex child of
-     the host's main panel. Without its own scroller the panel clips the page and
-     the lower cards can never be reached. */
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  box-sizing: border-box;
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-base);
-  font-size: 13px;
-  line-height: 1.55;
-}
-.dsur-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.dsur-head-text { flex: 1 1 240px; min-width: 0; }
-.dsur-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-.dsur-subtitle {
-  margin: 4px 0 0;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-}
-.dsur-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.dsur-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  background: var(--dsw-alias-bg-layer-1);
-  color: var(--dsw-alias-label-primary);
-  font-size: 12px;
-  cursor: pointer;
-  text-decoration: none;
-  white-space: nowrap;
-}
-.dsur-button:hover { border-color: var(--dsw-alias-border-l2); }
-.dsur-button[disabled] { opacity: 0.55; cursor: default; }
-.dsur-stamp {
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-.dsur-card {
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 10px;
-  background: var(--dsw-alias-bg-layer-1);
-  padding: 14px 16px;
-}
-.dsur-card-title {
-  margin: 0 0 10px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--dsw-alias-label-secondary);
-}
-.dsur-grid {
-  display: grid;
-  gap: 10px;
-  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
-}
-.dsur-stat {
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: var(--dsw-alias-bg-layer-2);
-  min-width: 0;
-}
-.dsur-stat-label {
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.dsur-stat-value {
-  margin-top: 2px;
-  font-size: 19px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.01em;
-}
-.dsur-stat-note {
-  margin-top: 1px;
-  font-size: 11px;
-  color: var(--dsw-alias-label-secondary);
-  font-variant-numeric: tabular-nums;
-}
-.dsur-wallets {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.dsur-wallet {
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 8px;
-  padding: 10px 14px;
-  background: var(--dsw-alias-bg-layer-2);
-  min-width: 128px;
-}
-.dsur-wallet.bonus { border-style: dashed; }
-.dsur-wallet-label {
-  font-size: 11px;
-  color: var(--dsw-alias-label-secondary);
-}
-.dsur-wallet-value {
-  font-size: 22px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-brand-primary);
-}
-.dsur-wallet.bonus .dsur-wallet-value { color: var(--dsw-alias-state-success-primary); }
-.dsur-notice {
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-}
-.dsur-notice.error { color: var(--dsw-alias-state-error-primary); }
-.dsur-chart {
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 96px;
-  padding-top: 4px;
-}
-.dsur-bar {
-  flex: 1 1 0;
-  min-width: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--dsw-alias-brand-primary);
-  opacity: 0.75;
-  position: relative;
-}
-.dsur-bar:hover { opacity: 1; }
-.dsur-bar.empty { background: var(--dsw-alias-border-l1); opacity: 1; }
-.dsur-axis {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 6px;
-  font-size: 10px;
-  color: var(--dsw-alias-label-secondary);
-  font-variant-numeric: tabular-nums;
-}
-.dsur-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-.dsur-table th {
-  text-align: left;
-  font-weight: 500;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-  padding: 0 8px 6px 0;
-  white-space: nowrap;
-}
-.dsur-table td {
-  padding: 6px 8px 6px 0;
-  border-top: 1px solid var(--dsw-alias-border-l1);
-  font-variant-numeric: tabular-nums;
-  vertical-align: middle;
-}
-.dsur-table td.num, .dsur-table th.num { text-align: right; }
-.dsur-model-name {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-  word-break: break-all;
-}
-.dsur-provider {
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-}
-.dsur-track {
-  height: 5px;
-  border-radius: 3px;
-  background: var(--dsw-alias-border-l1);
-  overflow: hidden;
-  min-width: 48px;
-}
-.dsur-track > i {
-  display: block;
-  height: 100%;
-  border-radius: 3px;
-  background: var(--dsw-alias-brand-primary);
-}
-.dsur-skeleton {
-  height: 72px;
-  border-radius: 8px;
-  /* bg-layer-2 equals the card surface in the light theme, so a token-only fill
-     is invisible there. Mixing currentColor keeps one rule readable in both. */
-  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  background: color-mix(in srgb, currentColor 7%, transparent);
-  animation: dsur-pulse 1.4s ease-in-out infinite;
-}
-@keyframes dsur-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  .dsur-skeleton { animation: none; }
-}
+.dsur-entry{flex:0 1 auto;display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;box-sizing:border-box;margin-top:4px;padding:4px 8px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.dsur-entry:hover{background:var(--dsw-alias-bg-skeleton)}
+.dsur-entry[data-wide="false"]{width:32px;height:32px;padding:0;justify-content:center;position:relative}
+.dsur-entry__icon{flex:none;display:inline-flex;align-items:center;color:var(--dsw-alias-label-secondary)}
+.dsur-entry:hover .dsur-entry__icon{color:var(--dsw-alias-label-primary)}
+.dsur-entry__body{display:flex;flex-direction:column;min-width:0;line-height:1.3}
+.dsur-entry__money{font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsur-entry__meta{font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsur-entry__dot{position:absolute;top:1px;right:1px;width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-chart-messages);box-shadow:0 0 0 2px var(--dsw-alias-bg-layer-1)}
+.dsur-entry__dot[data-state="error"]{background:var(--dsw-alias-state-error-primary)}
+.dsur-entry:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dsur-scrim{position:fixed;inset:0;z-index:998;background:transparent}
+.dsur-panel{position:fixed;z-index:999;box-sizing:border-box;display:flex;flex-direction:column;width:336px;max-width:calc(100vw - 24px);border-radius:14px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-overlay);box-shadow:0 18px 48px rgba(0,0,0,.32);color:var(--dsw-alias-label-primary);font:inherit;overflow:hidden}
+.dsur-panel:focus{outline:none}
+.dsur-panel:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.dsur-panel__head{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none}
+.dsur-panel__title{margin:0;font-size:13px;font-weight:600;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsur-panel__time{font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+.dsur-panel__body{overflow-y:auto;overflow-x:hidden;padding:12px;display:flex;flex-direction:column;gap:12px;min-height:0}
+.dsur-iconbtn{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.dsur-iconbtn:hover{background:var(--dsw-alias-bg-skeleton);color:var(--dsw-alias-label-primary)}
+.dsur-iconbtn[data-busy="true"]{opacity:.5;pointer-events:none}
+.dsur-iconbtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dsur-card{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:10px 12px}
+.dsur-card-title{margin:0 0 8px;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--dsw-alias-label-secondary)}
+.dsur-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px}
+.dsur-stat{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dsur-stat-label{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsur-stat-value{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsur-stat-note{font-size:10px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsur-wallets{display:flex;flex-direction:column;gap:6px}
+.dsur-wallet{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
+.dsur-wallet.bonus{border-style:dashed}
+.dsur-wallet-label{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.dsur-wallet-value{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.dsur-wallet.bonus .dsur-wallet-value{color:var(--dsw-alias-state-success-primary)}
+.dsur-notice{font-size:11px;color:var(--dsw-alias-label-secondary);word-break:break-word}
+.dsur-notice.error{color:var(--dsw-alias-state-error-primary)}
+.dsur-chart{display:flex;align-items:flex-end;gap:2px;height:56px;padding-top:4px}
+.dsur-bar{flex:1 1 0;min-width:0;border-radius:2px 2px 0 0;background:var(--dsw-alias-brand-primary);opacity:.85}
+.dsur-bar:hover{opacity:1}
+.dsur-bar.empty{background:var(--dsw-alias-border-l1);opacity:1}
+.dsur-axis{display:flex;justify-content:space-between;gap:8px;margin-top:4px;font-size:10px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.dsur-table{width:100%;border-collapse:collapse;font-size:11px}
+.dsur-table th{text-align:left;font-weight:500;color:var(--dsw-alias-label-secondary);padding:2px 4px;border-bottom:1px solid var(--dsw-alias-border-l1);white-space:nowrap}
+.dsur-table td{padding:4px;border-bottom:1px solid var(--dsw-alias-border-l1);font-variant-numeric:tabular-nums}
+.dsur-table tr:last-child td{border-bottom:0}
+.dsur-table td.num,.dsur-table th.num{text-align:right}
+.dsur-model-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
+.dsur-provider{font-size:10px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
+.dsur-track{height:4px;border-radius:2px;background:var(--dsw-alias-border-l1);overflow:hidden}
+.dsur-track > i{display:block;height:100%;border-radius:2px;background:var(--dsw-alias-brand-primary)}
+.dsur-skeleton{height:64px;border-radius:8px;border:1px solid color-mix(in srgb, currentColor 14%, transparent);background:color-mix(in srgb, currentColor 7%, transparent);animation:dsur-pulse 1.4s ease-in-out infinite}
+@keyframes dsur-pulse{0%,100%{opacity:.35}50%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.dsur-skeleton{animation:none}}
+.dsur-cta{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:11px;text-decoration:none;white-space:nowrap;cursor:pointer}
+.dsur-cta:hover{border-color:var(--dsw-alias-border-l2)}
 `
+
+    function installStyles() {
+      if (typeof document === 'undefined') return () => {}
+      const existing = document.getElementById(STYLE_ID)
+      if (existing) return () => {}
+      const style = document.createElement('style')
+      style.id = STYLE_ID
+      style.textContent = CSS
+      document.head.appendChild(style)
+      return () => style.remove()
+    }
 
     /* ------------------------------------------------------------------ *
      * Icons
      * ------------------------------------------------------------------ */
 
-    /**
-     * Component-local stylesheet. The Client exposes no global style service,
-     * so the rules ride the component tree: React unmounts the element with
-     * the page, which is exactly the disposal lifetime the styles need.
-     */
-    function StyleTag() {
-      return h('style', { 'data-usage-radar': '' }, CSS)
-    }
-
-    function PanelIcon(props) {
-      const size = typeof props === 'number' ? props : (props?.size ?? 18)
+    function Svg({ size = 16, children, ...rest }) {
       return h(
         'svg',
         {
@@ -493,67 +416,170 @@ window.__ModuleLoader__.load({
           fill: 'none',
           'aria-hidden': 'true',
           style: { display: 'block' },
+          ...rest,
         },
+        children,
+      )
+    }
+
+    function WalletIcon({ size = 16 }) {
+      return h(
+        Svg,
+        { size },
         h('path', {
-          d: 'M4 19V9.5M9.3 19V5M14.7 19v-6.5M20 19V8',
+          d: 'M3 8.5A2.5 2.5 0 0 1 5.5 6H18a2 2 0 0 1 2 2v1',
           stroke: 'currentColor',
-          strokeWidth: 1.8,
+          strokeWidth: 1.6,
           strokeLinecap: 'round',
         }),
-        h('path', { d: 'M3 21h18', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', opacity: 0.55 }),
+        h('path', {
+          d: 'M3 8.5V17a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3',
+          stroke: 'currentColor',
+          strokeWidth: 1.6,
+          strokeLinecap: 'round',
+        }),
+        h('path', {
+          d: 'M21 9v5h-4.2a2.5 2.5 0 0 1 0-5H21Z',
+          stroke: 'currentColor',
+          strokeWidth: 1.6,
+          strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    function RefreshIcon() {
+      return h(
+        Svg,
+        null,
+        h('path', {
+          d: 'M20 12a8 8 0 1 1-2.34-5.66',
+          stroke: 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+        }),
+        h('path', { d: 'M20 4v4h-4', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      )
+    }
+
+    function CloseIcon() {
+      return h(
+        Svg,
+        null,
+        h('path', { d: 'M6 6l12 12M18 6L6 18', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' }),
       )
     }
 
     /* ------------------------------------------------------------------ *
-     * Pieces
+     * Footer entry
      * ------------------------------------------------------------------ */
 
-    function Stat(props) {
+    function FooterAction(props) {
+      useLocale()
+      const snapshot = useSnapshot()
+      const wide = props?.wide !== false
+      const balance = snapshot.balance
+      const wallet = mainWallet(balance)
+      /* The Host payload carries `byDay` rows, not a ready-made `today` field. */
+      const todayKey = localDay(Date.now())
+      const todayRow = Array.isArray(snapshot.summary?.byDay)
+        ? snapshot.summary.byDay.find((entry) => entry.day === todayKey)
+        : undefined
+      const todayTokens = todayRow?.totalTokens ?? 0
+
+      const moneyText = wallet
+        ? money(wallet.balance, wallet.currency)
+        : balance?.ok === false && balance.reason === 'signed-out'
+          ? t('balanceSignedOut').split('—')[0].trim()
+          : snapshot.status === 'loading' || snapshot.status === 'idle'
+            ? t('loading')
+            : '—'
+      const metaText = snapshot.summary
+        ? `${t('today')} ${compact(todayTokens)}`
+        : snapshot.status === 'loading'
+          ? t('loading')
+          : snapshot.summaryError
+            ? t('failed')
+            : '—'
+      const dotState = snapshot.summaryError || balance?.ok === false ? 'error' : 'ok'
+
+      const title = [
+        t('entryTitle'),
+        wallet ? `${t('balance')} ${money(wallet.balance, wallet.currency)}` : null,
+        snapshot.summary ? `${t('totalTokens')} ${exact(snapshot.summary.totals?.totalTokens ?? 0)}` : null,
+      ]
+        .filter(Boolean)
+        .join('\n')
+
       return h(
-        'div',
-        { className: 'dsur-stat' },
-        h('div', { className: 'dsur-stat-label', title: props.label }, props.label),
-        h('div', { className: 'dsur-stat-value' }, props.value),
-        props.note ? h('div', { className: 'dsur-stat-note' }, props.note) : null,
+        'button',
+        {
+          type: 'button',
+          className: 'dsur-entry',
+          'data-wide': wide ? 'true' : 'false',
+          title,
+          'aria-label': `${t('entryTitle')} ${moneyText} ${metaText}`,
+          'aria-haspopup': 'dialog',
+          'aria-controls': PANEL_ID,
+          'aria-expanded': snapshot.open ? 'true' : 'false',
+          onClick: (event) => toggleEntry(event, wide),
+        },
+        h('span', { className: 'dsur-entry__icon' }, h(WalletIcon, { size: wide ? 16 : 18 })),
+        wide
+          ? h(
+              'span',
+              { className: 'dsur-entry__body' },
+              h('span', { className: 'dsur-entry__money' }, moneyText),
+              h('span', { className: 'dsur-entry__meta' }, metaText),
+            )
+          : todayTokens > 0 || dotState === 'error'
+            ? h('span', { className: 'dsur-entry__dot', 'data-state': dotState })
+            : null,
       )
     }
 
-    function BalanceCard(props) {
-      const balance = props.balance
+    /* ------------------------------------------------------------------ *
+     * Panel pieces
+     * ------------------------------------------------------------------ */
+
+    function Stat({ label, value, note }) {
+      return h(
+        'div',
+        { className: 'dsur-stat' },
+        h('div', { className: 'dsur-stat-label', title: label }, label),
+        h('div', { className: 'dsur-stat-value', title: note }, value),
+        note ? h('div', { className: 'dsur-stat-note' }, note) : null,
+      )
+    }
+
+    function BalanceCard({ balance }) {
       let body
 
-      if (balance.status === 'loading') {
+      if (!balance) {
         body = h('div', { className: 'dsur-skeleton' })
-      } else if (balance.data?.ok === true) {
-        const wallets = Array.isArray(balance.data.wallets) ? balance.data.wallets : []
-        // The host concatenates normal wallets then bonus wallets, so the normal
-        // length is an exact split point. Older hosts omit `kind`; fall back to it
-        // rather than comparing object identity, which never matches after JSON.
-        const normalCount = Array.isArray(balance.data.normal) ? balance.data.normal.length : wallets.length
-        const isBonus = (wallet, index) =>
-          wallet.kind === undefined ? index >= normalCount : wallet.kind === 'bonus'
-        body = h(
-          'div',
-          { className: 'dsur-wallets' },
-          wallets.map((wallet, index) =>
-            h(
-              'div',
-              {
-                key: `${wallet.kind ?? 'x'}-${wallet.currency ?? 'x'}-${index}`,
-                className: isBonus(wallet, index) ? 'dsur-wallet bonus' : 'dsur-wallet',
-              },
-              h(
+      } else if (balance.ok === true) {
+        const wallets = Array.isArray(balance.wallets) ? balance.wallets : []
+        const normalCount = Array.isArray(balance.normal) ? balance.normal.length : wallets.length
+        const isBonus = (wallet, index) => (wallet.kind === undefined ? index >= normalCount : wallet.kind === 'bonus')
+        body =
+          wallets.length === 0
+            ? h('div', { className: 'dsur-notice' }, t('balanceFailed'))
+            : h(
                 'div',
-                { className: 'dsur-wallet-label' },
-                isBonus(wallet, index) ? t('balanceBonus') : t('balanceNormal'),
-              ),
-              h('div', { className: 'dsur-wallet-value' }, money(wallet.balance, wallet.currency)),
-            ),
-          ),
-        )
-        if (wallets.length === 0) body = h('div', { className: 'dsur-notice' }, t('balanceFailed'))
+                { className: 'dsur-wallets' },
+                wallets.map((wallet, index) =>
+                  h(
+                    'div',
+                    {
+                      key: `${wallet.kind ?? 'x'}-${wallet.currency ?? 'x'}-${index}`,
+                      className: isBonus(wallet, index) ? 'dsur-wallet bonus' : 'dsur-wallet',
+                    },
+                    h('span', { className: 'dsur-wallet-label' }, isBonus(wallet, index) ? t('balanceBonus') : t('balanceNormal')),
+                    h('span', { className: 'dsur-wallet-value' }, money(wallet.balance, wallet.currency)),
+                  ),
+                ),
+              )
       } else {
-        const reason = balance.data?.reason
+        const reason = balance.reason
         const text =
           reason === 'signed-out'
             ? t('balanceSignedOut')
@@ -563,21 +589,15 @@ window.__ModuleLoader__.load({
         body = h('div', { className: 'dsur-notice error' }, text)
       }
 
-      return h(
-        'section',
-        { className: 'dsur-card' },
-        h('h2', { className: 'dsur-card-title' }, t('balance')),
-        body,
-      )
+      return h('section', { className: 'dsur-card' }, h('h2', { className: 'dsur-card-title' }, t('balance')), body)
     }
 
-    function TrendCard(props) {
-      const days = props.days
-      const byDay = new Map(days.map((entry) => [entry.day, entry]))
+    function TrendCard({ days }) {
+      const byDay = new Map((Array.isArray(days) ? days : []).map((entry) => [entry.day, entry]))
       const series = []
-      const today = new Date()
+      const now = new Date()
       for (let offset = CHART_DAYS - 1; offset >= 0; offset -= 1) {
-        const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset)
+        const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset)
         const key = localDay(date.getTime())
         const entry = byDay.get(key)
         series.push({ key, total: entry?.totalTokens ?? 0 })
@@ -610,9 +630,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function ModelTable(props) {
-      const models = props.models
-      const total = props.total
+    function ModelTable({ models, total }) {
       if (models.length === 0) return h('div', { className: 'dsur-notice' }, t('noData'))
 
       return h(
@@ -626,9 +644,6 @@ window.__ModuleLoader__.load({
             null,
             h('th', null, t('model')),
             h('th', { className: 'num' }, t('totalTokens')),
-            h('th', { className: 'num' }, t('inputTokens')),
-            h('th', { className: 'num' }, t('outputTokens')),
-            h('th', { className: 'num' }, t('cacheRead')),
             h('th', { className: 'num' }, t('share')),
           ),
         ),
@@ -643,20 +658,18 @@ window.__ModuleLoader__.load({
               h(
                 'td',
                 null,
-                h('div', { className: 'dsur-model-name' }, model.model),
-                h('div', { className: 'dsur-provider' }, model.provider),
+                h('div', { className: 'dsur-model-name', title: model.model }, model.model),
+                h('div', { className: 'dsur-provider', title: model.provider }, model.provider),
               ),
               h('td', { className: 'num', title: exact(model.totalTokens) }, compact(model.totalTokens)),
-              h('td', { className: 'num' }, compact(model.inputTokens)),
-              h('td', { className: 'num' }, compact(model.outputTokens)),
-              h('td', { className: 'num' }, compact(model.cacheReadTokens)),
               h(
                 'td',
                 { className: 'num' },
-                h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'flex-end' } },
-                  h('div', { className: 'dsur-track', style: { flex: '1 1 48px', maxWidth: '64px' } },
-                    h('i', { style: { width: `${Math.max(share, 0.6)}%` } })),
-                  h('span', { style: { minWidth: '40px' } }, `${share.toFixed(1)}%`),
+                h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: '6px', justifyContent: 'flex-end' } },
+                  h('div', { className: 'dsur-track', style: { flex: '1 1 32px', maxWidth: '48px' } }, h('i', { style: { width: `${Math.max(share, 0.6)}%` } })),
+                  h('span', { style: { minWidth: '34px' } }, `${share.toFixed(1)}%`),
                 ),
               ),
             )
@@ -666,109 +679,163 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ *
-     * Page
+     * Panel
      * ------------------------------------------------------------------ */
 
-    function UsagePage() {
-      const summary = useSummary()
-      const balance = useBalance()
-      const [, forceRender] = React.useState(0)
+    function Panel() {
+      useLocale()
+      const snapshot = useSnapshot()
+      const panelRef = React.useRef(null)
 
-      React.useEffect(() => {
-        const listener = () => forceRender((value) => value + 1)
-        localeListeners.add(listener)
-        return () => {
-          localeListeners.delete(listener)
+      useEffect(() => {
+        if (!snapshot.open) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') setState({ open: false })
         }
-      }, [])
+        window.addEventListener('keydown', onKey)
+        const timer = window.setTimeout(() => {
+          panelRef.current?.focus?.()
+        }, 0)
+        return () => {
+          window.removeEventListener('keydown', onKey)
+          window.clearTimeout(timer)
+        }
+      }, [snapshot.open])
 
-      const data = summary.data
-      const totals = data?.totals ?? null
-      const byDay = Array.isArray(data?.byDay) ? data.byDay : []
-      const byModel = Array.isArray(data?.byModel) ? data.byModel : []
+      if (!snapshot.open) return null
+
+      const summary = snapshot.summary
+      const totals = summary?.totals ?? null
+      const byDay = Array.isArray(summary?.byDay) ? summary.byDay : []
+      const byModel = Array.isArray(summary?.byModel) ? summary.byModel : []
       const todayKey = localDay(Date.now())
       const today = byDay.find((entry) => entry.day === todayKey)
-      const last7 = byDay.filter((entry) => entry.day >= localDay(Date.now() - 6 * 86_400_000))
-      const last30 = byDay.filter((entry) => entry.day >= localDay(Date.now() - 29 * 86_400_000))
       const sum = (rows) => rows.reduce((acc, row) => acc + (row.totalTokens ?? 0), 0)
-      const cacheHit = totals && totals.inputTokens + totals.cacheReadTokens > 0
-        ? percent(totals.cacheReadTokens, totals.inputTokens + totals.cacheReadTokens)
-        : '—'
+      const cacheHit =
+        totals && totals.inputTokens + totals.cacheReadTokens > 0
+          ? percent(totals.cacheReadTokens, totals.inputTokens + totals.cacheReadTokens)
+          : '—'
+
+      const anchor = snapshot.anchor
+      const viewportWidth = typeof window === 'undefined' ? 1280 : window.innerWidth || 1280
+      const viewportHeight = typeof window === 'undefined' ? 800 : window.innerHeight || 800
+      const compactView = viewportWidth < 760
+      const width = compactView ? Math.max(240, viewportWidth - 16) : Math.min(336, viewportWidth - 24)
+      const gutters = 8
+      const beside = anchor ? anchor.right + gutters : gutters
+      const above = anchor ? Math.max(gutters, viewportHeight - anchor.top + gutters) : 72
+      const besideFits = beside + width + gutters <= viewportWidth
+      const left = compactView
+        ? gutters
+        : besideFits
+          ? beside
+          : Math.max(gutters, Math.min(anchor ? anchor.left : 12, viewportWidth - width - gutters))
+      const bottom = compactView ? gutters : above
+      const maxHeight = Math.max(200, Math.min(viewportHeight * (compactView ? 0.62 : 0.72), viewportHeight - bottom - 12))
+
+      const busy = snapshot.status === 'loading'
 
       return h(
-        'div',
-        { className: 'dsur-page' },
-        h(StyleTag, null),
+        React.Fragment,
+        null,
+        h('div', { className: 'dsur-scrim', onPointerDown: () => setState({ open: false }) }),
         h(
-          'header',
-          { className: 'dsur-head' },
+          'section',
+          {
+            id: PANEL_ID,
+            ref: panelRef,
+            className: 'dsur-panel',
+            role: 'dialog',
+            tabIndex: -1,
+            'aria-modal': 'true',
+            'aria-labelledby': PANEL_TITLE_ID,
+            style: { left: `${left}px`, bottom: `${bottom}px`, width: `${width}px`, maxHeight: `${maxHeight}px` },
+          },
           h(
-            'div',
-            { className: 'dsur-head-text' },
-            h('h1', { className: 'dsur-title' }, t('title')),
-            h('p', { className: 'dsur-subtitle' }, t('subtitle')),
-          ),
-          h(
-            'div',
-            { className: 'dsur-head-actions' },
-            data ? h('span', { className: 'dsur-stamp' }, t('updated', { time: clockText(data.generatedAt) })) : null,
+            'header',
+            { className: 'dsur-panel__head' },
+            h('h2', { className: 'dsur-panel__title', id: PANEL_TITLE_ID }, t('title')),
+            h(
+              'span',
+              { className: 'dsur-panel__time' },
+              snapshot.updatedAt ? clockText(snapshot.updatedAt) : '',
+              snapshot.updatedAt && (snapshot.summaryError || snapshot.balanceError) ? t('stale') : '',
+            ),
             h(
               'button',
               {
                 type: 'button',
-                className: 'dsur-button',
-                onClick: () => {
-                  summary.refresh()
-                  forceRender((value) => value + 1)
-                },
-                disabled: summary.status === 'refreshing' || summary.status === 'loading',
+                className: 'dsur-iconbtn',
+                title: t('refresh'),
+                'aria-label': t('refresh'),
+                'data-busy': busy ? 'true' : 'false',
+                onClick: () => load(true),
               },
-              summary.status === 'refreshing' || summary.status === 'loading' ? t('refreshing') : t('refresh'),
+              h(RefreshIcon),
             ),
-            h('a', { className: 'dsur-button', href: USAGE_PAGE, target: '_blank', rel: 'noreferrer' }, t('openUsage')),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsur-iconbtn',
+                title: t('close'),
+                'aria-label': t('close'),
+                onClick: () => setState({ open: false }),
+              },
+              h(CloseIcon),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'dsur-panel__body' },
+            snapshot.summaryError
+              ? h('div', { className: 'dsur-notice error', role: 'status' }, t('loadFailed', { message: snapshot.summaryError }))
+              : null,
+            h(BalanceCard, { balance: snapshot.balance }),
+            summary === null
+              ? h('section', { className: 'dsur-card' }, h('div', { className: 'dsur-skeleton' }))
+              : h(
+                  'section',
+                  { className: 'dsur-card' },
+                  h('h2', { className: 'dsur-card-title' }, t('totalTokens')),
+                  h(
+                    'div',
+                    { className: 'dsur-grid' },
+                    h(Stat, { label: t('totalTokens'), value: compact(totals?.totalTokens), note: exact(totals?.totalTokens) }),
+                    h(Stat, { label: t('inputTokens'), value: compact(totals?.inputTokens), note: exact(totals?.inputTokens) }),
+                    h(Stat, { label: t('outputTokens'), value: compact(totals?.outputTokens), note: exact(totals?.outputTokens) }),
+                    h(Stat, { label: t('cacheRead'), value: compact(totals?.cacheReadTokens), note: exact(totals?.cacheReadTokens) }),
+                    h(Stat, { label: t('cacheHitRate'), value: cacheHit }),
+                    h(Stat, { label: t('sessions'), value: exact(summary?.sessions) }),
+                    h(Stat, { label: t('today'), value: compact(today?.totalTokens ?? 0), note: exact(today?.totalTokens ?? 0) }),
+                    h(Stat, {
+                      label: t('last7'),
+                      value: compact(sum(byDay.filter((entry) => entry.day >= localDay(Date.now() - 6 * 86_400_000)))),
+                    }),
+                    h(Stat, {
+                      label: t('last30'),
+                      value: compact(sum(byDay.filter((entry) => entry.day >= localDay(Date.now() - 29 * 86_400_000)))),
+                    }),
+                    h(Stat, { label: t('lastActivity'), value: dayText(summary?.lastActivityAt) }),
+                  ),
+                ),
+            summary === null ? null : h(TrendCard, { days: byDay }),
+            summary === null
+              ? null
+              : h(
+                  'section',
+                  { className: 'dsur-card' },
+                  h('h2', { className: 'dsur-card-title' }, t('byModel')),
+                  h(ModelTable, { models: byModel, total: totals?.totalTokens ?? 0 }),
+                ),
+            summary !== null && byModel.length === 0 ? h('div', { className: 'dsur-notice' }, t('empty')) : null,
+            h(
+              'a',
+              { className: 'dsur-cta', href: USAGE_PAGE, target: '_blank', rel: 'noreferrer' },
+              t('openUsage'),
+            ),
           ),
         ),
-
-        summary.status === 'error'
-          ? h('div', { className: 'dsur-notice error' }, t('loadFailed', { message: summary.error ?? 'unknown' }))
-          : null,
-
-        h(BalanceCard, { balance }),
-
-        summary.status === 'loading' && data === null
-          ? h('section', { className: 'dsur-card' }, h('div', { className: 'dsur-skeleton' }))
-          : h(
-              'section',
-              { className: 'dsur-card' },
-              h('h2', { className: 'dsur-card-title' }, t('totalTokens')),
-              h(
-                'div',
-                { className: 'dsur-grid' },
-                h(Stat, { label: t('totalTokens'), value: compact(totals?.totalTokens), note: exact(totals?.totalTokens) }),
-                h(Stat, { label: t('inputTokens'), value: compact(totals?.inputTokens), note: exact(totals?.inputTokens) }),
-                h(Stat, { label: t('outputTokens'), value: compact(totals?.outputTokens), note: exact(totals?.outputTokens) }),
-                h(Stat, { label: t('cacheRead'), value: compact(totals?.cacheReadTokens), note: exact(totals?.cacheReadTokens) }),
-                h(Stat, { label: t('cacheHitRate'), value: cacheHit }),
-                h(Stat, { label: t('sessions'), value: exact(data?.sessions) }),
-                h(Stat, { label: t('today'), value: compact(today?.totalTokens ?? 0), note: exact(today?.totalTokens ?? 0) }),
-                h(Stat, { label: t('last7'), value: compact(sum(last7)), note: exact(sum(last7)) }),
-                h(Stat, { label: t('last30'), value: compact(sum(last30)), note: exact(sum(last30)) }),
-                h(Stat, { label: t('lastActivity'), value: dayText(data?.lastActivityAt) }),
-              ),
-            ),
-
-        data === null ? null : h(TrendCard, { days: byDay }),
-
-        data === null
-          ? null
-          : h(
-              'section',
-              { className: 'dsur-card' },
-              h('h2', { className: 'dsur-card-title' }, t('byModel')),
-              h(ModelTable, { models: byModel, total: totals?.totalTokens ?? 0 }),
-            ),
-
-        data !== null && byModel.length === 0 ? h('div', { className: 'dsur-notice' }, t('empty')) : null,
       )
     }
 
@@ -779,6 +846,10 @@ window.__ModuleLoader__.load({
     const inject = ['slots']
 
     function apply(ctx) {
+      clientCtx = ctx
+
+      ctx.effect(installStyles, `${NS}: styles`)
+
       ctx.inject(['locale'], (sctx) => {
         sctx.effect(() => {
           const face = sctx.get('locale')
@@ -793,43 +864,24 @@ window.__ModuleLoader__.load({
               notifyLocale()
             }
           }
-        }, 'usage-radar: locale')
+        }, `${NS}: locale`)
       })
 
-      ctx.slots.inject('sidebar.panellist', () =>
+      ctx.slots.inject('sidebar.footer.action', () =>
         ctx.slots.register(
           {
-            name: 'sidebar.panellist',
-            id: 'usage-radar',
-            order: 35,
+            name: 'sidebar.footer.action',
+            id: NS,
+            order: 40,
             label: () => t('entryTitle'),
           },
-          PanelIcon,
+          FooterAction,
         ),
       )
 
-      ctx.slots.inject('main', () =>
-        ctx.slots.register({ name: 'main', key: 'usage-radar' }, UsagePage),
+      ctx.slots.inject('shell.overlay', () =>
+        ctx.slots.register({ name: 'shell.overlay', id: `${NS}-panel`, order: 40 }, Panel),
       )
-
-      ctx.effect(() => {
-        const commands = ctx.get('commandUi')
-        if (commands === undefined || typeof commands.register !== 'function') return () => {}
-        const dispose = commands.register({
-          name: 'usage-radar',
-          description: () => t('entryTitle'),
-          available: () => true,
-          ui: {
-            kind: 'action',
-            run: () => {
-              try {
-                ctx.get('layout')?.selectPanel?.('usage-radar')
-              } catch {}
-            },
-          },
-        })
-        return () => dispose()
-      }, 'usage-radar: open command')
     }
 
     return { inject, apply }

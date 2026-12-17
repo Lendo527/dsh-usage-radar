@@ -1,6 +1,6 @@
 {
   "name": "dsh-usage-radar",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
   "description": "在 DSH 左侧栏新增「用量雷达」入口：汇总本机全部会话的 Token 用量与 DeepSeek 账户余额，含近 30 天走势、按模型分组、缓存命中率与今日 / 近 7 天 / 近 30 天统计。",
   "keywords": [

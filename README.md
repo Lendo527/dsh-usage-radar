@@ -1,9 +1,10 @@
 # 用量雷达 / Usage radar
 
-在 DeepSeek Harness 左侧栏新增一个入口：点开后是一页**用量雷达**，把本机全部会话的 Token 用量和 DeepSeek 账户余额放在一起看。
+在 DeepSeek Harness 左侧栏底部新增一个入口：点开后浮出一张**用量雷达**面板，把本机全部会话的 Token 用量和 DeepSeek 账户余额放在一起看。
 
 - **汇总而非单会话**：扫描 `$DSH_HOME/sessions/**/session.v4.jsonl.zstd`，把每个会话里 `assistant/message` 的 `usage` 折进同一个账本。
-- **今日 / 近 7 天 / 近 30 天**：侧栏入口和页面顶部都给这三个口径，不用自己算。
+- **入口即读数**：侧栏底部那一行直接显示账户余额和今日 Token，不用点开就知道今天烧了多少。
+- **今日 / 近 7 天 / 近 30 天**：面板顶部给这三个口径，不用自己算。
 - **近 30 天走势**：按天柱状图，悬停显示当天精确值。
 - **按模型分组**：每个模型的总量、输入 / 输出 / 缓存读取拆分和占比。
 - **缓存命中率**：`cacheRead / (input + cacheRead)`，判断缓存到底有没有在省钱。
@@ -22,14 +23,14 @@ dsh plugin --profile desktop add /path/to/dsh-usage-radar
 dsh plugin --profile desktop add dsh-usage-radar
 ```
 
-或在 Web UI 的插件市场里搜索 `dsh-usage-radar` 安装。装好后左侧栏会出现柱状图图标，点开即用。
+或在 Web UI 的插件市场里搜索 `dsh-usage-radar` 安装。装好后左侧栏**底部**会出现一行余额入口，点开即用；侧栏收成窄栏时只留一个状态点。
 
 ## 两个半边
 
 | 半边 | 文件 | 做什么 |
 | --- | --- | --- |
 | Host | `index.js` | 扫描会话日志汇总用量；注册两条只读同源路由 `/plugins/usage-radar/summary`、`/plugins/usage-radar/balance`；余额带 30 秒成功缓存 / 5 秒失败缓存 |
-| Client | `client.js` | 注册 `sidebar.panellist` 入口 + `main` 页面 + `usage-radar` 命令；组件内自带样式表 |
+| Client | `client.js` | 注册 `sidebar.footer.action` 入口 + `shell.overlay` 浮层面板 + `usage-radar` 命令；样式表由模块自行注入 |
 
 bundle 插件不能给 Client 新增 Remote capability，所以 Host 的数值走 `webServer` 只读路由交给前端——这是受支持的做法。
 
@@ -49,10 +50,10 @@ MIT。见 [LICENSE](LICENSE)。
 
 ```bash
 node scripts/smoke-host.mjs ./index.js    # Host：假 Cordis 上下文，跑两条路由 + 全部余额失败分支
-node scripts/smoke-client.mjs ./client.js # Client：假模块表，检查 slot 注册、图标、页面渲染与卸载
+node scripts/smoke-client.mjs ./client.js # Client：假模块表，检查两个槽位的注册、渲染、定位与卸载
 ```
 
-两个脚本都不需要 DSH 进程或浏览器，退出码非 0 即失败。
+两个脚本都不需要 DSH 进程或浏览器，退出码非 0 即失败。Client 那条会显式断言 `sidebar.panellist` 与 `main` **没有被注册**——入口只允许出现在侧栏底部。
 
 ## 发布
 

@@ -3,7 +3,8 @@
  *
  * Loads client.js the way the browser module loader does — a `__ModuleLoader__
  * .load({ id, factory })` call — then drives the returned `apply()` against a
- * fake slot/locale context and renders the page to a string. No browser.
+ * fake slot/locale context and renders both slot components to a string. No
+ * browser.
  *
  *   node scripts/smoke-client.mjs ./client.js
  */
@@ -20,6 +21,12 @@ globalThis.window = {
       factory = make
     },
   },
+  addEventListener() {},
+  removeEventListener() {},
+  setTimeout() { return 0 },
+  clearTimeout() {},
+  innerWidth: 1280,
+  innerHeight: 800,
 }
 
 const file = process.argv[2] ?? './client.js'
@@ -59,15 +66,13 @@ console.log('inject   =', JSON.stringify(mod.inject))
 const slotRegistrations = []
 const effects = []
 let localeListener = null
-const dictionary = { entryTitle: '用量洞察', today: '今日', empty: '暂无数据' }
 
 const localeFace = {
   subscribe(fn) {
     localeListener = fn
     return () => { localeListener = null }
   },
-  current() { return 'zh' },
-  text(key) { return dictionary[key] ?? key },
+  getSnapshot() { return { active: 'zh' } },
 }
 
 const ctx = {
@@ -82,11 +87,7 @@ const ctx = {
     return undefined
   },
   inject(deps, cb) {
-    cb({
-      effect: ctx.effect,
-      on: ctx.on,
-      get: ctx.get,
-    })
+    cb({ effect: ctx.effect, on: ctx.on, get: ctx.get })
   },
   slots: {
     inject(name, cb) { cb() },
@@ -108,19 +109,26 @@ mod.apply(ctx)
 
 const byName = (n) => slotRegistrations.filter((r) => r.name === n)
 
-check('registered sidebar.panellist', byName('sidebar.panellist').length === 1)
-check('registered main', byName('main').length === 1)
-check('main key matches entry id', byName('main')[0]?.options?.key === 'usage-radar',
-  byName('main')[0]?.options?.key)
-check('panellist id matches main key', byName('sidebar.panellist')[0]?.options?.id === 'usage-radar')
-check('panellist has order', typeof byName('sidebar.panellist')[0]?.options?.order === 'number',
-  byName('sidebar.panellist')[0]?.options?.order)
-check('panellist label resolves', typeof byName('sidebar.panellist')[0]?.options?.label() === 'string',
-  byName('sidebar.panellist')[0]?.options?.label())
-check('panellist icon is a component', typeof byName('sidebar.panellist')[0]?.Component === 'function')
-check('page is a component', typeof byName('main')[0]?.Component === 'function')
+/* The reference plugin pins its entry to the sidebar footer and floats the
+   panel over the shell. The page slot is deliberately NOT used: an extra
+   sidebar.panellist row is the bug this rewrite fixes. */
+check('registered sidebar.footer.action', byName('sidebar.footer.action').length === 1)
+check('registered shell.overlay', byName('shell.overlay').length === 1)
+check('did NOT register sidebar.panellist', byName('sidebar.panellist').length === 0)
+check('did NOT register a main page', byName('main').length === 0)
+check('footer id is the namespace', byName('sidebar.footer.action')[0]?.options?.id === 'usage-radar',
+  byName('sidebar.footer.action')[0]?.options?.id)
+check('footer has order', typeof byName('sidebar.footer.action')[0]?.options?.order === 'number',
+  byName('sidebar.footer.action')[0]?.options?.order)
+check('footer label resolves', typeof byName('sidebar.footer.action')[0]?.options?.label() === 'string',
+  byName('sidebar.footer.action')[0]?.options?.label())
+check('footer component is a function', typeof byName('sidebar.footer.action')[0]?.Component === 'function')
+check('overlay component is a function', typeof byName('shell.overlay')[0]?.Component === 'function')
+check('overlay id is distinct from footer id',
+  byName('shell.overlay')[0]?.options?.id !== byName('sidebar.footer.action')[0]?.options?.id,
+  byName('shell.overlay')[0]?.options?.id)
 
-/* ---- render the icon and the page ---- */
+/* ---- render ---- */
 
 const render = (node) => {
   if (node === null || node === undefined || typeof node === 'boolean') return ''
@@ -132,40 +140,109 @@ const render = (node) => {
   return render(children)
 }
 
-console.log('\n--- icon ---')
-const Icon = byName('sidebar.panellist')[0].Component
-/* The sidebar hands the icon `{ size, active }` — see SidebarPanelIconOwnerProps. */
-const icon = Icon({ size: 18, active: false })
-const iconHtml = render(icon)
-check('icon renders svg', icon.type === 'svg')
-check('icon is decorative', icon.props?.['aria-hidden'] === 'true' || icon.props?.['aria-hidden'] === true)
-check('icon honours the requested size', icon.props?.width === 18 && icon.props?.height === 18,
-  `${icon.props?.width}x${icon.props?.height}`)
-check('icon scales with the sidebar', (() => {
-  const big = Icon({ size: 24, active: true })
-  return big.props?.width === 24
-})())
-check('icon draws with currentColor', (() => {
-  const strokes = icon.children.filter((c) => c?.props?.stroke !== undefined)
-  return strokes.length > 0 && strokes.every((c) => c.props.stroke === 'currentColor')
-})())
-
-console.log('\n--- page ---')
-const Page = byName('main')[0].Component
-let pageError = null
-let pageHtml = ''
-try {
-  pageHtml = render(Page({}))
-} catch (error) {
-  pageError = error
+/* Walk the element tree, expanding function components so predicates see the
+   host elements they return (`svg`, `button`, ...) rather than the wrapper. */
+const collect = (node, predicate, out = [], depth = 0) => {
+  if (node === null || node === undefined || typeof node !== 'object' || depth > 40) return out
+  if (Array.isArray(node)) { for (const item of node) collect(item, predicate, out, depth + 1); return out }
+  const { type, props, children } = node
+  if (typeof type === 'function') {
+    collect(type({ ...props, children }), predicate, out, depth + 1)
+    return out
+  }
+  if (predicate(node)) out.push(node)
+  collect(children, predicate, out, depth + 1)
+  return out
 }
-check('page renders without throwing', pageError === null, pageError?.message)
-check('page emits its stylesheet', pageHtml.includes('data-usage-radar') || pageHtml.includes('dsur-'))
-check('page scopes every class to dsur-', (() => {
-  const classes = [...pageHtml.matchAll(/class="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/))
-  return classes.filter((c) => c !== '').every((c) => c.startsWith('dsur-'))
-})())
-if (pageHtml.length < 200) console.log('  page html:', pageHtml.slice(0, 200))
+
+/* Every class the tree actually asks for, ignoring the render() string pass. */
+const classNames = (node) => collect(node, (n) => typeof n.props?.className === 'string')
+  .flatMap((n) => n.props.className.split(/\s+/))
+  .filter(Boolean)
+
+console.log('\n--- footer entry ---')
+const Footer = byName('sidebar.footer.action')[0].Component
+
+let footerError = null
+let footer = null
+try {
+  footer = Footer({ wide: true })
+} catch (error) {
+  footerError = error
+}
+check('footer renders without throwing', footerError === null, footerError?.message)
+check('footer is a button', footer?.type === 'button', footer?.type)
+check('footer is a dialog trigger', footer?.props?.['aria-haspopup'] === 'dialog')
+check('footer is collapsed by default', footer?.props?.['aria-expanded'] === 'false')
+check('footer carries a tooltip title', typeof footer?.props?.title === 'string' && footer.props.title.length > 0)
+check('footer is wide by default', footer?.props?.['data-wide'] === 'true')
+
+const footerHtml = render(footer)
+check('footer shows a wallet icon', collect(footer, (n) => n.type === 'svg').length > 0)
+check('footer scopes every class to dsur-', (() => {
+  const classes = classNames(footer)
+  return classes.length > 0 && classes.every((c) => c.startsWith('dsur-'))
+})(), classNames(footer).join(' '))
+
+console.log('\n--- footer collapsed (rail) ---')
+let railError = null
+let rail = null
+try {
+  rail = Footer({ wide: false })
+} catch (error) {
+  railError = error
+}
+check('rail renders without throwing', railError === null, railError?.message)
+check('rail is narrow', rail?.props?.['data-wide'] === 'false')
+
+console.log('\n--- overlay panel ---')
+const Panel = byName('shell.overlay')[0].Component
+
+let closedError = null
+let closed = null
+try {
+  closed = Panel({})
+} catch (error) {
+  closedError = error
+}
+check('panel renders closed without throwing', closedError === null, closedError?.message)
+check('panel renders nothing while closed', closed === null || closed === undefined, String(closed))
+
+/* Force the shared store open. The Client half keeps its state in a module
+   scope, so this is the only handle the smoke test has on it. */
+console.log('\n--- panel open ---')
+let openError = null
+let open = null
+try {
+  /* toggleEntry is driven by the real DOM event; emulate the minimum shape it
+     reads, then re-render. `getBoundingClientRect` returns a fixed rect. */
+  const entryEl = {
+    getBoundingClientRect: () => ({ left: 8, right: 240, top: 700, bottom: 732, width: 232 }),
+    parentElement: null,
+    focus() {},
+  }
+  Footer({ wide: true }).props.onClick({ currentTarget: entryEl })
+  open = Panel({})
+} catch (error) {
+  openError = error
+}
+/* The panel returns a Fragment: a scrim plus the dialog section. */
+const dialog = collect(open, (n) => n.props?.role === 'dialog')[0]
+check('panel opens without throwing', openError === null, openError?.message)
+check('panel renders a dialog', dialog !== undefined, dialog?.type)
+check('panel is labelled', typeof dialog?.props?.['aria-labelledby'] === 'string', dialog?.props?.['aria-labelledby'])
+check('panel positions itself', typeof dialog?.props?.style?.left === 'string' && typeof dialog?.props?.style?.bottom === 'string',
+  `${dialog?.props?.style?.left} / ${dialog?.props?.style?.bottom}`)
+check('panel is a fixed overlay', collect(open, (n) => n.props?.className === 'dsur-scrim').length === 1)
+
+const openHtml = render(open)
+check('panel scopes every class to dsur-', (() => {
+  const classes = classNames(open)
+  return classes.length > 0 && classes.every((c) => c.startsWith('dsur-'))
+})(), classNames(open).join(' '))
+check('panel offers a refresh control', collect(open, (n) => n.props?.title === '刷新' || n.props?.title === 'Refresh').length > 0)
+check('panel offers a close control', collect(open, (n) => n.props?.title === '关闭' || n.props?.title === 'Close').length > 0)
+check('panel links to the usage page', collect(open, (n) => typeof n.props?.href === 'string' && n.props.href.includes('deepseek.com')).length > 0)
 
 console.log('\n--- disposal ---')
 for (const { label, dispose } of effects) {
