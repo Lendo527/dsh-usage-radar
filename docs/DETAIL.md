@@ -1,1 +1,1 @@
-![The usage radar panel open beside its sidebar entry](preview.svg)
+![The usage radar panel floating above the balance entry pinned to the bottom of the sidebar](preview.svg)
