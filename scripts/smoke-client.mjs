@@ -275,8 +275,10 @@ const check = (label, condition, detail) => {
 
 console.log('\n--- apply ---')
 let styleNode = null
+let sidebarEntryElement = null
 globalThis.document = {
   getElementById() { return null },
+  querySelector(selector) { return selector === '.dsur-entry' ? sidebarEntryElement : null },
   createElement() {
     styleNode = { id: '', textContent: '', removed: false, remove() { this.removed = true } }
     return styleNode
@@ -406,22 +408,23 @@ check('panel renders nothing while closed', closed === null || closed === undefi
 /* Force the shared store open. The Client half keeps its state in a module
    scope, so this is the only handle the smoke test has on it. */
 console.log('\n--- panel open ---')
+const entryEl = {
+  getBoundingClientRect: () => ({ left: 8, right: 240, top: 700, bottom: 732, width: 232 }),
+  parentElement: null,
+  focus() {},
+}
+sidebarEntryElement = entryEl
 let openError = null
 let open = null
 try {
   /* toggleEntry is driven by the real DOM event; emulate the minimum shape it
      reads, then re-render. `getBoundingClientRect` returns a fixed rect. */
-  const entryEl = {
-    getBoundingClientRect: () => ({ left: 8, right: 240, top: 700, bottom: 732, width: 232 }),
-    parentElement: null,
-    focus() {},
-  }
   Footer({ wide: true }).props.onClick({ currentTarget: entryEl })
   await new Promise((resolve) => setTimeout(resolve, 25))
   const loadedFooterHtml = render(Footer({ wide: true }))
-  check('footer reads a two-decimal balance and today usage + cost inline',
+  check('footer reads a two-decimal balance and widely spaced today usage + cost inline',
     loadedFooterHtml.includes('¥40.62') &&
-      loadedFooterHtml.includes('今日：消耗 1.40亿 花费12.00元') &&
+      loadedFooterHtml.includes('今日消耗 1.40亿  花费12.00元') &&
       !loadedFooterHtml.includes('¥40.6200'),
     loadedFooterHtml)
   open = Panel({})
@@ -430,6 +433,7 @@ try {
 }
 /* The panel returns a Fragment: a scrim plus the dialog section. */
 const dialog = collect(open, (n) => n.props?.role === 'dialog')[0]
+const sidebarAnchorStyle = dialog?.props?.style
 check('panel opens without throwing', openError === null, openError?.message)
 check('panel renders a dialog', dialog !== undefined, dialog?.type)
 check('panel is labelled', typeof dialog?.props?.['aria-labelledby'] === 'string', dialog?.props?.['aria-labelledby'])
@@ -503,8 +507,13 @@ const dockTarget = {
   parentElement: null,
 }
 dock.props.onClick({ currentTarget: dockTarget })
+const reopenedDialog = collect(Panel({}), (n) => n.props?.role === 'dialog')[0]
 check('clicking the composer balance re-opens the overlay panel',
-  collect(Panel({}), (n) => n.props?.role === 'dialog').length === 1)
+  reopenedDialog !== undefined)
+check('composer balance reuses the sidebar panel position',
+  reopenedDialog?.props?.style?.left === sidebarAnchorStyle?.left &&
+    reopenedDialog?.props?.style?.bottom === sidebarAnchorStyle?.bottom,
+  `${reopenedDialog?.props?.style?.left} / ${reopenedDialog?.props?.style?.bottom}`)
 check('composer balance reflects the open state',
   Dock({})?.props?.['aria-expanded'] === 'true')
 settingToggle.props.onChange({ target: { checked: false } })
@@ -552,13 +561,14 @@ const firstTurnHtml = render(firstTurn.tree)
 check('turn tail renders the estimate row',
   firstTurn.tree?.props?.className === 'dsur-turn' &&
     firstTurnHtml.includes('本轮预估') &&
-    firstTurnHtml.includes('消耗 1247.90万 token') &&
-    firstTurnHtml.includes('花费¥4.84元'),
+    firstTurnHtml.includes('本轮预估  消耗 1247.90万 tok  花费¥4.84元') &&
+    firstTurnHtml.includes('  花费175.65积分(WorkBuddy)') &&
+    firstTurnHtml.includes('  花费≈21.42积分(Trae)'),
   firstTurnHtml)
 check('turn tail includes reported WorkBuddy credits with provider name',
-  firstTurnHtml.includes('花费175.65积分（WorkBuddy）'), firstTurnHtml)
+  firstTurnHtml.includes('花费175.65积分(WorkBuddy)'), firstTurnHtml)
 check('turn tail adds the Trae credit estimate for a third-party turn group',
-  firstTurnHtml.includes('积分（Trae）') && firstTurnHtml.includes('花费≈'), firstTurnHtml)
+  firstTurnHtml.includes('积分(Trae)') && firstTurnHtml.includes('花费≈'), firstTurnHtml)
 check('turn tail exposes exact token count in its tooltip',
   String(firstTurn.tree?.props?.title).includes('12,478,998'), firstTurn.tree?.props?.title)
 check('turn tail asks the Host with session and seq range',
@@ -576,7 +586,7 @@ const missingCreditProps = { sessionId: 'sess-test', turn: { start: { seq: 40 },
 const missingCredit = await mountWithHooks(TurnCostTail, missingCreditProps)
 const missingHtml = render(missingCredit.tree)
 check('turn tail names unreported third-party credits instead of inventing a number',
-  missingHtml.includes('积分未记账（WorkBuddy）') && !missingHtml.includes('积分（Trae）'), missingHtml)
+  missingHtml.includes('  积分未记账(WorkBuddy)') && !missingHtml.includes('积分(Trae)'), missingHtml)
 firstTurn.unmount()
 cachedTurn.unmount()
 missingCredit.unmount()

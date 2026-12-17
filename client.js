@@ -60,7 +60,7 @@ window.__ModuleLoader__.load({
         totalTokens: 'Total usage',
         totalSpend: 'Total usage',
         todaySpend: 'Today usage',
-        footerToday: 'Today: used {usage} · spent {cost}',
+        footerToday: 'Today used {usage}  · spent {cost}',
         usage: 'Usage',
         spend: 'Cost',
         avgCost: 'Avg {value}/M',
@@ -73,7 +73,7 @@ window.__ModuleLoader__.load({
         composerBalance: 'Show in composer footer',
         composerBalanceTitle: 'Balance {value} · click to open Usage radar',
         turnEstimate: 'This turn est.',
-        turnTokens: 'used {value} tokens',
+        turnTokens: 'used {value} tok',
         turnCost: 'cost {value}',
         turnCredits: 'spent {value} credits ({provider})',
         turnCreditsMissing: 'credits not recorded ({provider})',
@@ -128,7 +128,7 @@ window.__ModuleLoader__.load({
         totalTokens: '总消耗',
         totalSpend: '总消耗',
         todaySpend: '今日消耗',
-        footerToday: '今日：消耗 {usage} 花费{cost}',
+        footerToday: '今日消耗 {usage}  花费{cost}',
         usage: '用量',
         spend: '花费',
         avgCost: '均价 {value}/百万',
@@ -141,10 +141,10 @@ window.__ModuleLoader__.load({
         composerBalance: '会话底部展示',
         composerBalanceTitle: '账户余额 {value} · 点击打开用量雷达',
         turnEstimate: '本轮预估',
-        turnTokens: '消耗 {value} token',
+        turnTokens: '消耗 {value} tok',
         turnCost: '花费{value}',
-        turnCredits: '花费{value}积分（{provider}）',
-        turnCreditsMissing: '积分未记账（{provider}）',
+        turnCredits: '花费{value}积分({provider})',
+        turnCreditsMissing: '积分未记账({provider})',
         breakdown: '用量明细',
         inputTokens: '输入',
         outputTokens: '输出',
@@ -440,12 +440,19 @@ window.__ModuleLoader__.load({
     }
 
     function toggleEntry(event, wide) {
-      const rect = event.currentTarget.getBoundingClientRect()
+      /* The composer balance is a shortcut to the same floating panel. Always
+         anchor it to the sidebar entry so both triggers produce one position. */
+      let source = event.currentTarget
+      if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+        const sidebarEntry = document.querySelector('.dsur-entry')
+        if (sidebarEntry && typeof sidebarEntry.getBoundingClientRect === 'function') source = sidebarEntry
+      }
+      const rect = source.getBoundingClientRect()
       /* The entry is content-sized, so hang the panel off the sidebar column it
          sits in. Only ancestors that still look like a sidebar count: a
          full-width shell row would push the panel off-screen. */
       let columnRight = rect.right
-      let node = event.currentTarget.parentElement
+      let node = source.parentElement
       for (let depth = 0; node && depth < 8; depth += 1) {
         const bounds = node.getBoundingClientRect()
         if (bounds.width > 520) break
@@ -509,7 +516,7 @@ window.__ModuleLoader__.load({
 .dsur-entry__body{display:inline-flex;flex-direction:row;align-items:center;gap:6px;min-width:0;line-height:1.3;white-space:nowrap}
 .dsur-entry__money{flex:none;font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dsur-entry__sep{flex:none;width:1px;height:10px;background:var(--dsw-alias-border-l1);opacity:.9}
-.dsur-entry__meta{min-width:0;font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsur-entry__meta{min-width:0;font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:pre;overflow:hidden;text-overflow:ellipsis}
 .dsur-entry__dot{position:absolute;top:1px;right:1px;width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-chart-messages);box-shadow:0 0 0 2px var(--dsw-alias-bg-layer-1)}
 .dsur-entry__dot[data-state="error"]{background:var(--dsw-alias-state-error-primary)}
 .dsur-entry:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
@@ -517,8 +524,8 @@ window.__ModuleLoader__.load({
 .dsur-dock-balance:hover{background:var(--dsw-alias-bg-skeleton);color:var(--dsw-alias-label-primary)}
 .dsur-dock-balance:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .dsur-dock-balance__value{display:inline-block;color:inherit}
-.dsur-turn{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;margin-top:6px;font-size:12px;font-weight:400;line-height:1.55;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
-.dsur-turn__label,.dsur-turn__metric{white-space:nowrap}
+.dsur-turn{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 0;margin-top:6px;font-size:12px;font-weight:400;line-height:1.55;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.dsur-turn__label,.dsur-turn__metric{white-space:pre}
 .dsur-turn__label{font-weight:600}
 .dsur-turn__metric--muted{opacity:.8}
 .dsur-scrim{position:fixed;inset:0;z-index:998;background:transparent}
@@ -864,8 +871,8 @@ window.__ModuleLoader__.load({
       const costText =
         costValue === null ? '—' : activeLocale === 'zh' ? `${yuanFixed(costValue)}元` : yuanFixed(costValue)
       const items = [
-        h('span', { key: 'tokens', className: 'dsur-turn__metric' }, t('turnTokens', { value: compact(entry.totalTokens) })),
-        h('span', { key: 'cost', className: 'dsur-turn__metric' }, t('turnCost', { value: costText })),
+        h('span', { key: 'tokens', className: 'dsur-turn__metric' }, `  ${t('turnTokens', { value: compact(entry.totalTokens) })}`),
+        h('span', { key: 'cost', className: 'dsur-turn__metric' }, `  ${t('turnCost', { value: costText })}`),
         ...turnCreditItems(entry, snapshot).map((item) =>
           h(
             'span',
@@ -874,7 +881,7 @@ window.__ModuleLoader__.load({
               className: item.muted ? 'dsur-turn__metric dsur-turn__metric--muted' : 'dsur-turn__metric',
               title: item.title,
             },
-            item.text,
+            `  ${item.text}`,
           ),
         ),
       ]

@@ -2,14 +2,14 @@
 
 在 DeepSeek Harness 左侧栏底部新增一个入口：一行显示 **钱包图标 + 账户余额 + 今日消耗与估算花费**，点开后浮出面板，把余额、总消耗、今日消耗、用量明细和近 14 天走势放在一起看；每个对话轮次尾部还会显示本轮预估，输入框底部可选显示余额快捷入口。
 
-- **入口贴左、单行读数**：`sidebar.footer.action` 槽位里 `align-self:flex-start`，图标、两位小数余额、今日消耗与花费横排成一行，例如 `¥73.77 今日：消耗4.59亿 花费238.70元`；侧栏收窄成图标栏时只留状态点。
+- **入口贴左、单行读数**：`sidebar.footer.action` 槽位里 `align-self:flex-start`，图标、两位小数余额、今日消耗与花费横排成一行，例如 `¥73.77 今日消耗 4.70亿  花费242.83元`（用量与花费之间是两个真实空格，不是会被折叠的单个空白）；侧栏收窄成图标栏时只留状态点。
 - **总消耗按模型拆分**：每个模型给用量、费用或积分、平均每百万 Token 费用或积分，以及用量占比条。
   - **花费**：DeepSeek 模型统一按官方人民币牌价估算（区分高峰/空闲时段），**包含 WorkBuddy / Trae 等第三方渠道**，显示金额与 `均价 ¥/百万`；非 DeepSeek 定价表之外的模型不臆造价钱。
   - **WorkBuddy**：读取每条 assistant 消息里的 `usage.workbuddyCredits`，在花费之外显示积分消耗与 `均价 积分/百万`。
   - **Trae**：会话日志本身不记录积分。若本机装了 `dsh-connect-trae`，可选读取其只读用量快照里的账号累计消耗，按 Token 占比分摊到模型并带 `≈` 标记；没装时显示「积分未记账」，不猜数。
 - **今日消耗**：紧跟在总消耗下方，用同样的模型拆分口径展示今天的数据，卡片末尾也有自己的「用量明细」。
-- **每个轮次尾部本轮预估**：`conversation.chat.turnTail` 显示当前轮次的 `消耗 … token / 花费¥…元 / 花费…积分（WorkBuddy）`。金额固定两位小数；WorkBuddy 用该轮日志上报的 `workbuddyCredits`；Trae 按当前账号累计积分与全局 Token 占比估算并标 `≈`；未上报积分的第三方轮次明确显示「积分未记账」。若本机装了 `dsh-cost-meter`，逐轮路由会选读其 `getTurnCost()` 的原生 CNY 估算（带 `costSource: cost-meter`），可覆盖它已定价的非 DeepSeek 模型；服务缺失、未命中或失败时回退本地 DeepSeek 牌价，不阻塞轮次行。
-- **会话输入框底部余额（可选）**：余额卡片「赠送额度」下方新增「会话底部展示」勾选框。开启后在 `conversation.composer.dock` 最左、原生「轮次」统计之前显示同字号同颜色的余额金额（两位小数），点击同样调起悬浮窗；偏好保存在本浏览器 `localStorage` 的 `dsh-usage-radar.composer-balance`，默认关闭。
+- **每个轮次尾部本轮预估**：`conversation.chat.turnTail` 在回复底部显示 `本轮预估  消耗 3679.23万 tok  花费¥11.66元  花费420.27积分(WorkBuddy)`，各段之间保留两个真实空格。金额固定两位小数；WorkBuddy 用该轮日志上报的 `workbuddyCredits`；Trae 按当前账号累计积分与全局 Token 占比估算并标 `≈`；未上报积分的第三方轮次明确显示 `积分未记账(渠道)`。若本机装了 `dsh-cost-meter`，逐轮路由会选读其 `getTurnCost()` 的原生 CNY 估算（带 `costSource: cost-meter`），可覆盖它已定价的非 DeepSeek 模型；服务缺失、未命中或失败时回退本地 DeepSeek 牌价，不阻塞轮次行。
+- **会话输入框底部余额（可选）**：余额卡片「赠送额度」下方新增「会话底部展示」勾选框。开启后在 `conversation.composer.dock` 最左、原生「轮次」统计之前显示同字号同颜色的余额金额（两位小数），点击同样调起悬浮窗；弹出位置固定沿用侧栏底部入口的锚点（同一左边距与底边距），不跟随输入框或触发器移动。偏好保存在本浏览器 `localStorage` 的 `dsh-usage-radar.composer-balance`，默认关闭。
 - **近 14 天每日消耗**：悬停、聚焦或点按任意柱形，下方读数会显示当天用量（中文用 `万 / 亿`，英文用 `K / M / B`）、花费或积分、步数；顶部给 14 天合计与日均。
 - **账户余额**：走宿主 `deepseekAccount` 服务，同一张卡片标题右侧有「充值」按钮，跳到 `platform.deepseek.com/top_up`；未登录时给提示而不是空白。
 - **可折叠明细**：输入、输出、缓存读取、缓存命中率、会话数、近 7 天 / 近 30 天和最近活动仍保留在「用量明细」里，默认收起，不挤占主视图。
@@ -65,7 +65,7 @@ node scripts/smoke-host.mjs ./index.js      # Host：假 Cordis 上下文，路�
 node scripts/smoke-client.mjs ./client.js   # Client：四个槽位、单行入口、面板、今日明细、底部余额开关与逐轮预估
 ```
 
-两个脚本都不需要 DSH 进程或浏览器，退出码非 0 即失败。Host 冒烟在系统临时目录写入一份 zstd 会话日志，校验 `/turn` 只看请求的 seq 区间、跨渠道估算花费与 WorkBuddy 积分，并覆盖非法参数、越界序号、未知会话和 405；同时用假 `costMeter` 验证安装时的覆盖、入参范围和抛错回退。Client 冒烟用假 `fetch` 喂 DeepSeek / WorkBuddy / Trae fixture，断言两位小数余额与页脚文案、今日用量明细、底部余额默认关闭/勾选持久化/点击回调、逐轮预估与缓存、Trae 估算和未记账分支，最后卸载清理。
+两个脚本都不需要 DSH 进程或浏览器，退出码非 0 即失败。Host 冒烟在系统临时目录写入一份 zstd 会话日志，校验 `/turn` 只看请求的 seq 区间、跨渠道估算花费与 WorkBuddy 积分，并覆盖非法参数、越界序号、未知会话和 405；同时用假 `costMeter` 验证安装时的覆盖、入参范围和抛错回退。Client 冒烟用假 `fetch` 喂 DeepSeek / WorkBuddy / Trae fixture，断言两位小数余额、页脚双空格、今日用量明细、底部余额默认关闭/勾选持久化/点击回调、侧栏与会话入口共用同一浮层坐标、逐轮双空格文案与缓存、Trae 估算和未记账分支，最后卸载清理。
 
 ## 发布
 
@@ -79,3 +79,12 @@ GITHUB_TOKEN=ghp_xxx node scripts/publish.mjs --dry-run
 ```
 
 脚本会建 `Lendo527/dsh-usage-radar`、推 `master`、打 `dsh-plugin` topic；推完立即把 token 从 remote URL 里抹掉，不落盘。随后到 [dsh.so/submit](https://dsh.so/submit) 粘贴仓库 URL，跑完检查提交审核。仓库名必须保持 `dsh-usage-radar`。
+
+每次改动验证后同时更新两端：
+
+```bash
+git push origin master
+npm publish --access public   # 先确认 npm whoami 已登录；已发布版本号必须递增
+```
+
+发布后用 `git ls-remote origin refs/heads/master` 与 `npm view dsh-usage-radar version` 核对远端提交和 npm 最新版本。
