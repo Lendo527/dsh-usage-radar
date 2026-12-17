@@ -8,7 +8,7 @@
   - **WorkBuddy**：读取每条 assistant 消息里的 `usage.workbuddyCredits`，在花费之外显示积分消耗与 `均价 积分/百万`。
   - **Trae**：会话日志本身不记录积分。若本机装了 `dsh-connect-trae`，可选读取其只读用量快照里的账号累计消耗，按 Token 占比分摊到模型并带 `≈` 标记；没装时显示「积分未记账」，不猜数。
 - **今日消耗**：紧跟在总消耗下方，用同样的模型拆分口径展示今天的数据，卡片末尾也有自己的「用量明细」。
-- **每个轮次尾部本轮预估**：`conversation.chat.turnTail` 在回复底部显示 `本轮预估  消耗 3679.23万 tok  花费¥11.66元  花费420.27积分(WorkBuddy)`，各段之间保留两个真实空格。金额固定两位小数；WorkBuddy 用该轮日志上报的 `workbuddyCredits`；Trae 按当前账号累计积分与全局 Token 占比估算并标 `≈`；未上报积分的第三方轮次明确显示 `积分未记账(渠道)`。若本机装了 `dsh-cost-meter`，逐轮路由会选读其 `getTurnCost()` 的原生 CNY 估算（带 `costSource: cost-meter`），可覆盖它已定价的非 DeepSeek 模型；服务缺失、未命中或失败时回退本地 DeepSeek 牌价，不阻塞轮次行。
+- **每个轮次尾部本轮预估**：`conversation.chat.turnTail` 在回复底部显示 `本轮预估  消耗3679.23万tok  花费¥11.66元  花费420.27积分(WorkBuddy)`，各段之间保留两个真实空格，用量段内不留空格。金额固定两位小数；WorkBuddy 用该轮日志上报的 `workbuddyCredits`；Trae 按当前账号累计积分与全局 Token 占比估算并标 `≈`；未上报积分的第三方轮次明确显示 `积分未记账(渠道)`。若本机装了 `dsh-cost-meter`，逐轮路由会选读其 `getTurnCost()` 的原生 CNY 估算（带 `costSource: cost-meter`），可覆盖它已定价的非 DeepSeek 模型；服务缺失、未命中或失败时回退本地 DeepSeek 牌价，不阻塞轮次行。
 - **会话输入框底部余额（可选）**：余额卡片「赠送额度」下方新增「会话底部展示」勾选框。开启后在 `conversation.composer.dock` 最左、原生「轮次」统计之前显示同字号同颜色的余额金额（两位小数），点击同样调起悬浮窗；弹出位置固定沿用侧栏底部入口的锚点（同一左边距与底边距），不跟随输入框或触发器移动。偏好保存在本浏览器 `localStorage` 的 `dsh-usage-radar.composer-balance`，默认关闭。
 - **近 14 天每日消耗**：悬停、聚焦或点按任意柱形，下方读数会显示当天用量（中文用 `万 / 亿`，英文用 `K / M / B`）、花费或积分、步数；顶部给 14 天合计与日均。
 - **账户余额**：走宿主 `deepseekAccount` 服务，同一张卡片标题右侧有「充值」按钮，跳到 `platform.deepseek.com/top_up`；未登录时给提示而不是空白。

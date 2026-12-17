@@ -141,7 +141,7 @@ window.__ModuleLoader__.load({
         composerBalance: '会话底部展示',
         composerBalanceTitle: '账户余额 {value} · 点击打开用量雷达',
         turnEstimate: '本轮预估',
-        turnTokens: '消耗 {value} tok',
+        turnTokens: '消耗{value}tok',
         turnCost: '花费{value}',
         turnCredits: '花费{value}积分({provider})',
         turnCreditsMissing: '积分未记账({provider})',

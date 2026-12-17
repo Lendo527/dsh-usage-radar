@@ -561,7 +561,7 @@ const firstTurnHtml = render(firstTurn.tree)
 check('turn tail renders the estimate row',
   firstTurn.tree?.props?.className === 'dsur-turn' &&
     firstTurnHtml.includes('本轮预估') &&
-    firstTurnHtml.includes('本轮预估  消耗 1247.90万 tok  花费¥4.84元') &&
+    firstTurnHtml.includes('本轮预估  消耗1247.90万tok  花费¥4.84元') &&
     firstTurnHtml.includes('  花费175.65积分(WorkBuddy)') &&
     firstTurnHtml.includes('  花费≈21.42积分(Trae)'),
   firstTurnHtml)
