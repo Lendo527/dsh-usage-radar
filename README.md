@@ -53,3 +53,19 @@ node scripts/smoke-client.mjs ./client.js # Client：假模块表，检查 slot 
 ```
 
 两个脚本都不需要 DSH 进程或浏览器，退出码非 0 即失败。
+
+## 发布
+
+```bash
+# 1. 建远端仓库并推送（需要 PAT：classic 勾 repo，或 fine-grained 勾
+#    Administration:write + Contents:write）
+GITHUB_TOKEN=ghp_xxx node scripts/publish.mjs
+
+# 只想看它会做什么
+GITHUB_TOKEN=ghp_xxx node scripts/publish.mjs --dry-run
+```
+
+脚本会建 `Lendo527/dsh-usage-radar`、推 `master`、打 `dsh-plugin` topic；推完立即把 token 从 remote URL 里抹掉，不落盘。
+
+然后到 [dsh.so/submit](https://dsh.so/submit) 粘贴仓库 URL，跑完检查提交审核。仓库名必须保持 `dsh-usage-radar`——dsh.so 要求仓库名 slug 化后等于插件 id。
+

@@ -49,7 +49,8 @@
     "icon.svg",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "scripts/publish.mjs"
   ],
   "engines": {
     "dsh": ">=0.3.0-rc.2 <0.4.0-0",
