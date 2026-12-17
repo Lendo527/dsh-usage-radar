@@ -1,10 +1,13 @@
 /**
  * Usage radar — Client half.
  *
- * Two slots, exactly like the reference balance widget:
+ * Four slots:
  *   - `sidebar.footer.action` renders the compact entry pinned to the bottom of
- *     the sidebar: wallet icon, current balance, today's token count.
+ *     the sidebar: wallet icon, current balance, today's token count and cost.
  *   - `shell.overlay` renders the floating panel the entry opens.
+ *   - `conversation.chat.turnTail` renders each completed turn's estimate.
+ *   - `conversation.composer.dock` renders the optional balance shortcut below
+ *     the composer, ahead of the native turn stats.
  *
  * The Client exposes no global style service, so the stylesheet is appended to
  * `document.head` from an effect and removed on disposal.
@@ -19,6 +22,7 @@ window.__ModuleLoader__.load({
     const NS = 'usage-radar'
     const SUMMARY_ROUTE = '/plugins/usage-radar/summary'
     const BALANCE_ROUTE = '/plugins/usage-radar/balance'
+    const TURN_ROUTE = '/plugins/usage-radar/turn'
     const TRAE_USAGE_ROUTE = '/plugins/dsh-connect-trae/usage'
     const RECHARGE_URL = 'https://platform.deepseek.com/top_up'
     const CHART_DAYS = 14
@@ -27,6 +31,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'usage-radar-panel'
     const PANEL_TITLE_ID = 'usage-radar-panel-title'
     const STYLE_ID = 'dsh-usage-radar-style'
+    const COMPOSER_STORAGE_KEY = 'dsh-usage-radar.composer-balance'
 
     /* ------------------------------------------------------------------ *
      * Copy
@@ -55,20 +60,31 @@ window.__ModuleLoader__.load({
         totalTokens: 'Total usage',
         totalSpend: 'Total usage',
         todaySpend: 'Today usage',
+        footerToday: 'Today: used {usage} · spent {cost}',
         usage: 'Usage',
         spend: 'Cost',
         avgCost: 'Avg {value}/M',
         avgCredits: 'Avg {value} credits/M',
         credits: 'Credits',
         creditsMissing: 'Credits not reported',
-        costEstimateNote: 'Cost is estimated from DeepSeek official list price.',
+        costEstimateNote: 'Cost is estimated at DeepSeek official list price, including third-party channels.',
         creditEstimateNote: 'Trae credits are estimated from account usage by token share.',
         creditCoverageNote: 'Credits cover only {covered}/{total} reported steps.',
+        composerBalance: 'Show in composer footer',
+        composerBalanceTitle: 'Balance {value} · click to open Usage radar',
+        turnEstimate: 'This turn est.',
+        turnTokens: 'used {value} tokens',
+        turnCost: 'cost {value}',
+        turnCredits: 'spent {value} credits ({provider})',
+        turnCreditsMissing: 'credits not recorded ({provider})',
         breakdown: 'Usage details',
         inputTokens: 'Input',
         outputTokens: 'Output',
         cacheRead: 'Cache read',
+        cacheWrite: 'Cache write',
+        reasoningTokens: 'Reasoning',
         cacheHitRate: 'Cache hit rate',
+        steps: 'Steps',
         sessions: 'Sessions',
         lastActivity: 'Last activity',
         today: 'Today',
@@ -112,20 +128,31 @@ window.__ModuleLoader__.load({
         totalTokens: '总消耗',
         totalSpend: '总消耗',
         todaySpend: '今日消耗',
+        footerToday: '今日：消耗 {usage} 花费{cost}',
         usage: '用量',
         spend: '花费',
         avgCost: '均价 {value}/百万',
         avgCredits: '均价 {value} 积分/百万',
         credits: '积分',
         creditsMissing: '积分未记账',
-        costEstimateNote: '花费为 DeepSeek 官方牌价估算。',
+        costEstimateNote: '花费按 DeepSeek 官方牌价估算（含第三方渠道）。',
         creditEstimateNote: 'Trae 积分为账号累计按 Token 占比估算。',
         creditCoverageNote: '积分仅统计已上报的 {covered}/{total} 步。',
+        composerBalance: '会话底部展示',
+        composerBalanceTitle: '账户余额 {value} · 点击打开用量雷达',
+        turnEstimate: '本轮预估',
+        turnTokens: '消耗 {value} token',
+        turnCost: '花费{value}',
+        turnCredits: '花费{value}积分（{provider}）',
+        turnCreditsMissing: '积分未记账（{provider}）',
         breakdown: '用量明细',
         inputTokens: '输入',
         outputTokens: '输出',
         cacheRead: '缓存读取',
+        cacheWrite: '缓存写入',
+        reasoningTokens: '推理',
         cacheHitRate: '缓存命中率',
+        steps: '步数',
         sessions: '会话数',
         lastActivity: '最近活动',
         today: '今日',
@@ -233,8 +260,13 @@ window.__ModuleLoader__.load({
       const symbol = currency === 'CNY' ? '¥' : currency === 'USD' ? '$' : ''
       const numeric = typeof amount === 'number' ? amount : Number(amount)
       if (!Number.isFinite(numeric)) return `${symbol}—`
-      const fixed = Math.abs(numeric) >= 100 ? numeric.toFixed(2) : numeric.toFixed(4)
-      return `${symbol}${fixed}`
+      return `${symbol}${numeric.toFixed(2)}`
+    }
+
+    /** Two-decimal CNY for per-turn and footer copy, without the estimate mark. */
+    function yuanFixed(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return null
+      return `¥${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     }
 
     /** One CNY figure for a cost or a cost per million tokens: always marked approximate. */
@@ -296,9 +328,20 @@ window.__ModuleLoader__.load({
      * ------------------------------------------------------------------ */
 
     let clientCtx = null
+    function readComposerPreference() {
+      try {
+        if (typeof localStorage === 'undefined' || typeof localStorage.getItem !== 'function') return false
+        return localStorage.getItem(COMPOSER_STORAGE_KEY) === '1'
+      } catch {
+        return false
+      }
+    }
+
     let state = {
       open: false,
       wide: true,
+      /* Opt-in composer shortcut; remembered per browser. */
+      composerBalance: readComposerPreference(),
       anchor: null,
       status: 'idle',
       summary: null,
@@ -319,6 +362,19 @@ window.__ModuleLoader__.load({
     function subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
+    }
+
+    function setComposerBalance(enabled) {
+      const next = enabled === true
+      if (state.composerBalance === next) return
+      setState({ composerBalance: next })
+      try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+          localStorage.setItem(COMPOSER_STORAGE_KEY, next ? '1' : '0')
+        }
+      } catch {
+        /* Private mode or a blocked storage area must not break the toggle. */
+      }
     }
 
     const getState = () => state
@@ -457,6 +513,14 @@ window.__ModuleLoader__.load({
 .dsur-entry__dot{position:absolute;top:1px;right:1px;width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-chart-messages);box-shadow:0 0 0 2px var(--dsw-alias-bg-layer-1)}
 .dsur-entry__dot[data-state="error"]{background:var(--dsw-alias-state-error-primary)}
 .dsur-entry:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dsur-dock-balance{flex:none;display:inline-flex;align-items:center;height:22px;margin:0;padding:1px 8px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;font-weight:400;line-height:20px;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}
+.dsur-dock-balance:hover{background:var(--dsw-alias-bg-skeleton);color:var(--dsw-alias-label-primary)}
+.dsur-dock-balance:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dsur-dock-balance__value{display:inline-block;color:inherit}
+.dsur-turn{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;margin-top:6px;font-size:12px;font-weight:400;line-height:1.55;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.dsur-turn__label,.dsur-turn__metric{white-space:nowrap}
+.dsur-turn__label{font-weight:600}
+.dsur-turn__metric--muted{opacity:.8}
 .dsur-scrim{position:fixed;inset:0;z-index:998;background:transparent}
 .dsur-panel{position:fixed;z-index:999;box-sizing:border-box;display:flex;flex-direction:column;width:360px;max-width:calc(100vw - 24px);border-radius:14px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-overlay);box-shadow:0 18px 48px rgba(0,0,0,.32);color:var(--dsw-alias-label-primary);font:inherit;overflow:hidden}
 .dsur-panel:focus{outline:none}
@@ -495,6 +559,11 @@ window.__ModuleLoader__.load({
 .dsur-wallet-label{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .dsur-wallet-value{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
 .dsur-wallet--bonus .dsur-wallet-value{color:var(--dsw-alias-state-success-primary)}
+.dsur-setting{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;line-height:1.4;color:var(--dsw-alias-label-secondary);cursor:pointer;user-select:none}
+.dsur-setting:hover{color:var(--dsw-alias-label-primary)}
+.dsur-setting__text{min-width:0}
+.dsur-setting input{flex:none;width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}
+.dsur-setting input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .dsur-notice{font-size:11px;color:var(--dsw-alias-label-secondary);word-break:break-word}
 .dsur-notice.error{color:var(--dsw-alias-state-error-primary)}
 .dsur-chart-summary{font-size:10px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;margin:0 0 6px;line-height:1.4}
@@ -624,6 +693,7 @@ window.__ModuleLoader__.load({
         ? snapshot.summary.byDay.find((entry) => entry.day === todayKey)
         : undefined
       const todayTokens = todayRow?.totalTokens ?? 0
+      const todayCost = typeof todayRow?.costCny === 'number' && Number.isFinite(todayRow.costCny) ? todayRow.costCny : 0
 
       const moneyText = wallet
         ? money(wallet.balance, wallet.currency)
@@ -633,7 +703,10 @@ window.__ModuleLoader__.load({
             ? t('loading')
             : '—'
       const metaText = snapshot.summary
-        ? `${t('today')} ${compact(todayTokens)}`
+        ? t('footerToday', {
+            usage: compact(todayTokens),
+            cost: activeLocale === 'zh' ? `${todayCost.toFixed(2)}元` : money(todayCost, 'CNY'),
+          })
         : snapshot.status === 'loading'
           ? t('loading')
           : snapshot.summaryError
@@ -678,6 +751,169 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ *
+     * Conversation extensions
+     * ------------------------------------------------------------------ */
+
+    const turnCache = new Map()
+
+    function isSeq(value) {
+      return Number.isSafeInteger(value) && value >= 0
+    }
+
+    function turnCreditItems(entry, snapshot) {
+      const items = []
+      const missing = []
+      const groups = Array.isArray(entry?.byProvider) ? entry.byProvider : []
+      const summaryRows = Array.isArray(snapshot?.summary?.byModel) ? snapshot.summary.byModel : []
+      const allTraeTokens = summaryRows
+        .filter((row) => row?.provider === 'trae')
+        .reduce((sum, row) => sum + (Number(row.totalTokens) || 0), 0)
+      const account = snapshot?.traeAccountCredits
+      const usableAccount =
+        typeof account?.consumed === 'number' && Number.isFinite(account.consumed) && account.consumed >= 0
+
+      for (const group of groups) {
+        const provider = typeof group?.provider === 'string' ? group.provider : 'unknown'
+        const label = providerLabel(provider)
+        if ((Number(group?.creditEvents) || 0) > 0 && typeof group?.credits === 'number' && Number.isFinite(group.credits)) {
+          items.push({
+            key: `reported:${provider}`,
+            text: t('turnCredits', { value: creditText(group.credits, false), provider: label }),
+          })
+          continue
+        }
+        if (provider === 'trae') {
+          const turnTokens = Number(group?.totalTokens) || 0
+          if (usableAccount && allTraeTokens > 0 && turnTokens > 0) {
+            const estimate = (account.consumed * turnTokens) / allTraeTokens
+            items.push({
+              key: 'estimated:trae',
+              text: t('turnCredits', { value: creditText(estimate, true), provider: label }),
+              title: t('creditEstimateNote'),
+            })
+          } else {
+            missing.push(label)
+          }
+        } else if (provider === 'workbuddy') {
+          missing.push(label)
+        }
+      }
+      for (const label of [...new Set(missing)]) {
+        items.push({ key: `missing:${label}`, text: t('turnCreditsMissing', { provider: label }), muted: true })
+      }
+      return items
+    }
+
+    function TurnCostTail(props) {
+      useLocale()
+      const snapshot = useSnapshot()
+      const sessionId = typeof props?.sessionId === 'string' ? props.sessionId : ''
+      const start = props?.turn?.start?.seq
+      const end = props?.turn?.end?.seq
+      const valid = sessionId.length > 0 && isSeq(start) && isSeq(end) && start <= end
+      const cacheKey = valid ? `${sessionId}:${start}:${end}` : ''
+      const [entry, setEntry] = useState(() => (cacheKey && turnCache.has(cacheKey) ? turnCache.get(cacheKey) : null))
+
+      useEffect(() => {
+        if (!valid) {
+          setEntry(null)
+          return undefined
+        }
+        const cached = turnCache.get(cacheKey)
+        if (cached !== undefined) {
+          setEntry(cached)
+          return undefined
+        }
+        setEntry(null)
+        let alive = true
+        let attempts = 0
+        let retry = null
+        const url = `${TURN_ROUTE}?sessionId=${encodeURIComponent(sessionId)}&start=${start}&end=${end}`
+        const read = () => {
+          readJson(url)
+            .then((data) => {
+              if (!alive) return
+              if (data?.ok === true && data.found === true) {
+                turnCache.set(cacheKey, data)
+                setEntry(data)
+                return
+              }
+              /* A just-finished turn can race the log flush; retry briefly. */
+              if (attempts < 5) {
+                attempts += 1
+                retry = setTimeout(read, 1500)
+              }
+            })
+            .catch(() => {
+              if (!alive || attempts >= 5) return
+              attempts += 1
+              retry = setTimeout(read, 2000)
+            })
+        }
+        read()
+        return () => {
+          alive = false
+          if (retry !== null) clearTimeout(retry)
+        }
+      }, [valid, cacheKey, sessionId, start, end])
+
+      if (!valid || entry === null) return null
+      if (entry.sessionId !== sessionId || entry.startSeq !== start || entry.endSeq !== end) return null
+
+      const costValue = typeof entry.costCny === 'number' && Number.isFinite(entry.costCny) ? entry.costCny : null
+      const costText =
+        costValue === null ? '—' : activeLocale === 'zh' ? `${yuanFixed(costValue)}元` : yuanFixed(costValue)
+      const items = [
+        h('span', { key: 'tokens', className: 'dsur-turn__metric' }, t('turnTokens', { value: compact(entry.totalTokens) })),
+        h('span', { key: 'cost', className: 'dsur-turn__metric' }, t('turnCost', { value: costText })),
+        ...turnCreditItems(entry, snapshot).map((item) =>
+          h(
+            'span',
+            {
+              key: item.key,
+              className: item.muted ? 'dsur-turn__metric dsur-turn__metric--muted' : 'dsur-turn__metric',
+              title: item.title,
+            },
+            item.text,
+          ),
+        ),
+      ]
+      return h(
+        'div',
+        {
+          className: 'dsur-turn',
+          title: `${t('turnEstimate')} · ${exact(entry.totalTokens)} token`,
+        },
+        h('span', { className: 'dsur-turn__label' }, t('turnEstimate')),
+        ...items,
+      )
+    }
+
+    function ComposerBalanceDock() {
+      useLocale()
+      const snapshot = useSnapshot()
+      if (snapshot.composerBalance !== true) return null
+      const wallet = mainWallet(snapshot.balance)
+      if (wallet === null) return null
+      const amount = money(wallet.balance, wallet.currency)
+      const label = t('composerBalanceTitle', { value: amount })
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: 'dsur-dock-balance',
+          title: label,
+          'aria-label': label,
+          'aria-haspopup': 'dialog',
+          'aria-controls': PANEL_ID,
+          'aria-expanded': snapshot.open ? 'true' : 'false',
+          onClick: (event) => toggleEntry(event, true),
+        },
+        h('span', { className: 'dsur-dock-balance__value' }, amount),
+      )
+    }
+
+    /* ------------------------------------------------------------------ *
      * Panel pieces
      * ------------------------------------------------------------------ */
 
@@ -691,7 +927,30 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function TokenDetailGrid({ totals }) {
+      const cacheHit =
+        totals && (totals.inputTokens ?? 0) + (totals.cacheReadTokens ?? 0) > 0
+          ? percent(totals.cacheReadTokens ?? 0, (totals.inputTokens ?? 0) + (totals.cacheReadTokens ?? 0))
+          : '—'
+      return h(
+        'div',
+        { className: 'dsur-grid' },
+        h(Stat, { label: t('inputTokens'), value: compact(totals?.inputTokens), note: exact(totals?.inputTokens) }),
+        h(Stat, { label: t('outputTokens'), value: compact(totals?.outputTokens), note: exact(totals?.outputTokens) }),
+        h(Stat, { label: t('cacheRead'), value: compact(totals?.cacheReadTokens), note: exact(totals?.cacheReadTokens) }),
+        h(Stat, { label: t('cacheHitRate'), value: cacheHit }),
+        h(Stat, { label: t('cacheWrite'), value: compact(totals?.cacheWriteTokens), note: exact(totals?.cacheWriteTokens) }),
+        h(Stat, {
+          label: t('reasoningTokens'),
+          value: compact(totals?.reasoningTokens),
+          note: exact(totals?.reasoningTokens),
+        }),
+        h(Stat, { label: t('steps'), value: exact(totals?.events) }),
+      )
+    }
+
     function BalanceCard({ balance }) {
+      const snapshot = useSnapshot()
       let body
 
       if (!balance) {
@@ -749,6 +1008,17 @@ window.__ModuleLoader__.load({
           ),
         ),
         body,
+        h(
+          'label',
+          { className: 'dsur-setting', htmlFor: 'dsur-composer-balance' },
+          h('span', { className: 'dsur-setting__text' }, t('composerBalance')),
+          h('input', {
+            id: 'dsur-composer-balance',
+            type: 'checkbox',
+            checked: snapshot.composerBalance === true,
+            onChange: (event) => setComposerBalance(event.target.checked === true),
+          }),
+        ),
       )
     }
 
@@ -1237,6 +1507,12 @@ window.__ModuleLoader__.load({
                     allModels: byModel,
                     emptyText: t('noUsageToday'),
                   }),
+                  h(
+                    'details',
+                    { className: 'dsur-details' },
+                    h('summary', null, t('breakdown')),
+                    h(TokenDetailGrid, { totals: today ?? {} }),
+                  ),
                 ),
             summary === null
               ? null
@@ -1293,6 +1569,20 @@ window.__ModuleLoader__.load({
 
       ctx.slots.inject('shell.overlay', () =>
         ctx.slots.register({ name: 'shell.overlay', id: `${NS}-panel`, order: 40 }, Panel),
+      )
+
+      ctx.slots.inject('conversation.chat.turnTail', () =>
+        ctx.slots.register(
+          { name: 'conversation.chat.turnTail', id: `${NS}-turn`, order: 20 },
+          TurnCostTail,
+        ),
+      )
+
+      ctx.slots.inject('conversation.composer.dock', () =>
+        ctx.slots.register(
+          { name: 'conversation.composer.dock', id: `${NS}-balance`, order: -10 },
+          ComposerBalanceDock,
+        ),
       )
 
       /* The footer is readable before the panel is ever opened, so warm the

@@ -1,7 +1,7 @@
 /**
  * Host half of the usage-radar bundle.
  *
- * Two numbers the Client cannot read on its own:
+ * Three read-only views the Client cannot compute on its own:
  *
  *  - whole-history token usage: only recoverable from the persisted session
  *    logs, so this half walks `$DSH_HOME/sessions/**\/session.v4.jsonl.zstd`,
@@ -10,6 +10,8 @@
  *  - account balance: behind the Host-only `deepseekAccount` service, served
  *    over a second route and cached so several open pages share one upstream
  *    call.
+ *  - per-turn estimate: the same persisted logs, filtered by the completed
+ *    turn's seq interval, served over a third route for the conversation tail.
  *
  * A bundle may not extend the Client's Remote capability set, so a plain
  * `webServer` route is the supported way to hand Host-side numbers to the
@@ -22,8 +24,10 @@ import zlib from 'node:zlib'
 
 const SUMMARY_ROUTE = '/plugins/usage-radar/summary'
 const BALANCE_ROUTE = '/plugins/usage-radar/balance'
+const TURN_ROUTE = '/plugins/usage-radar/turn'
 const LOG_FILE = 'session.v4.jsonl.zstd'
 const ZSTD_MAGIC = 0xfd2fb528
+const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
 /** An unchanged log is re-read at most this often; a changed one is re-read at once. */
 const SCAN_TTL_MS = 20_000
@@ -125,7 +129,9 @@ function emptyTotals() {
 const TOTAL_FIELDS = Object.keys(emptyTotals())
 
 /* DeepSeek 官方人民币牌价（元 / 1M tokens，空闲时段价；高峰时段翻倍）。
-   2026-09 起 Flash 档：命中 0.02 / 未命中 1 / 输出 4；Pro：0.15 / 4.5 / 13.5。 */
+   2026-09 起 Flash 档：命中 0.02 / 未命中 1 / 输出 4；Pro：0.15 / 4.5 / 13.5。
+   同一 DeepSeek 模型经 WorkBuddy / Trae 等渠道运行时按同一牌价估算，
+   作为跨渠道的 API 等值参考；未定价模型不猜测。 */
 const DEEPSEEK_CNY_PRICES = {
   'deepseek-flash': { cacheHit: 0.02, cacheMiss: 1, output: 4 },
   'deepseek-v4.1-flash': { cacheHit: 0.02, cacheMiss: 1, output: 4 },
@@ -144,8 +150,9 @@ function isDeepSeekPeak(ms) {
   return (hour >= 1 && hour < 4) || (hour >= 6 && hour < 10)
 }
 
-function costCnyFor(provider, model, usage, time) {
-  if (provider !== 'deepseek-account') return null
+/* DeepSeek model names are priced the same across official and third-party
+   channels; other vendors' models are left unpriced rather than guessed. */
+function costCnyFor(_provider, model, usage, time) {
   const price = DEEPSEEK_CNY_PRICES[model]
   if (price === undefined) return null
   const input = usage.inputTokens || 0
@@ -197,6 +204,7 @@ function aggregateLog(text) {
   const byDay = new Map()
   const byModel = new Map()
   const byDayModel = new Map()
+  const records = []
   let lastActivityAt = 0
   let events = 0
 
@@ -218,6 +226,24 @@ function aggregateLog(text) {
     const model = typeof source?.model === 'string' ? source.model : 'unknown'
     events += 1
     if (time > lastActivityAt) lastActivityAt = time
+    const recordCost = costCnyFor(provider, model, usage, time)
+    records.push({
+      seq: Number.isSafeInteger(event.seq) ? event.seq : null,
+      turn: Number.isFinite(event.data?.turn) ? event.data.turn : null,
+      at: time,
+      provider,
+      model,
+      inputTokens: usage.inputTokens || 0,
+      outputTokens: usage.outputTokens || 0,
+      cacheReadTokens: usage.cacheReadTokens || 0,
+      cacheWriteTokens: usage.cacheWriteTokens || 0,
+      totalTokens: usage.totalTokens || (usage.inputTokens || 0) + (usage.outputTokens || 0),
+      costCny: recordCost,
+      credits:
+        typeof usage.workbuddyCredits === 'number' && Number.isFinite(usage.workbuddyCredits)
+          ? usage.workbuddyCredits
+          : null,
+    })
 
     const day = localDay(time)
     let dayTotals = byDay.get(day)
@@ -245,7 +271,7 @@ function aggregateLog(text) {
   }
 
   if (events === 0) return null
-  return { byDay, byModel, byDayModel, lastActivityAt, events }
+  return { byDay, byModel, byDayModel, records, lastActivityAt, events }
 }
 
 function mergeInto(target, source) {
@@ -387,7 +413,12 @@ export function apply(ctx) {
         files.delete(entry.file)
         continue
       }
-      files.set(entry.file, { ...aggregate, mtimeMs: entry.mtimeMs, size: entry.size })
+      files.set(entry.file, {
+        ...aggregate,
+        sessionId: path.basename(path.dirname(entry.file)),
+        mtimeMs: entry.mtimeMs,
+        size: entry.size,
+      })
     }
 
     merged = fold()
@@ -409,6 +440,88 @@ export function apply(ctx) {
       return merged
     }
     return refresh()
+  }
+
+  /* One turn is a complete seq interval in the same persisted log the
+     summary scans. Re-reading a changed log is already incremental in
+     `scan`, so this only pays for a listing and whichever file moved. */
+  function turnPayload(sessionId, startSeq, endSeq) {
+    let file = null
+    for (const entry of files.values()) {
+      if (entry.sessionId !== sessionId) continue
+      if (file === null || entry.lastActivityAt > file.lastActivityAt) file = entry
+    }
+    if (file === null) return { ok: true, found: false }
+
+    const rows = file.records.filter(
+      (record) =>
+        record.seq !== null &&
+        Number.isSafeInteger(record.seq) &&
+        record.seq >= startSeq &&
+        record.seq <= endSeq,
+    )
+    if (rows.length === 0) return { ok: true, found: false }
+
+    const byProvider = new Map()
+    const totals = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalTokens: 0,
+      events: rows.length,
+      costCny: 0,
+      pricedEvents: 0,
+      credits: 0,
+      creditEvents: 0,
+    }
+    for (const row of rows) {
+      totals.inputTokens += row.inputTokens
+      totals.outputTokens += row.outputTokens
+      totals.cacheReadTokens += row.cacheReadTokens
+      totals.cacheWriteTokens += row.cacheWriteTokens
+      totals.totalTokens += row.totalTokens
+      if (row.costCny !== null) {
+        totals.costCny += row.costCny
+        totals.pricedEvents += 1
+      }
+      if (row.credits !== null) {
+        totals.credits += row.credits
+        totals.creditEvents += 1
+      }
+
+      let group = byProvider.get(row.provider)
+      if (group === undefined) {
+        group = { provider: row.provider, totalTokens: 0, events: 0, credits: 0, creditEvents: 0 }
+        byProvider.set(row.provider, group)
+      }
+      group.totalTokens += row.totalTokens
+      group.events += 1
+      if (row.credits !== null) {
+        group.credits += row.credits
+        group.creditEvents += 1
+      }
+    }
+
+    return {
+      ok: true,
+      found: true,
+      sessionId,
+      startSeq,
+      endSeq,
+      totalTokens: totals.totalTokens,
+      inputTokens: totals.inputTokens,
+      outputTokens: totals.outputTokens,
+      cacheReadTokens: totals.cacheReadTokens,
+      cacheWriteTokens: totals.cacheWriteTokens,
+      events: totals.events,
+      costCny: totals.pricedEvents > 0 ? totals.costCny : null,
+      pricedEvents: totals.pricedEvents,
+      costCovered: totals.pricedEvents === rows.length,
+      credits: totals.credits,
+      creditEvents: totals.creditEvents,
+      byProvider: [...byProvider.values()].sort((a, b) => b.totalTokens - a.totalTokens),
+    }
   }
 
   /* Warm the cache at activation so the first panel open usually has numbers
@@ -505,6 +618,49 @@ export function apply(ctx) {
         },
       }),
     'usage-radar: balance route',
+  )
+
+  /* Per-turn estimate for the conversation tail. The Client knows the
+     completed turn's seq interval from its owner props; the Host owns the
+     persisted log and the only pricing table in this bundle. */
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'exact',
+        path: TURN_ROUTE,
+        resource: async (request) => {
+          if (request.method !== 'GET' && request.method !== 'HEAD') {
+            return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } })
+          }
+          try {
+            const url = new URL(request.url ?? TURN_ROUTE, 'http://usage-radar.invalid')
+            const sessionId = url.searchParams.get('sessionId') ?? ''
+            const startRaw = url.searchParams.get('start') ?? ''
+            const endRaw = url.searchParams.get('end') ?? ''
+            const parseSeq = (raw) => {
+              if (!/^(0|[1-9]\d{0,15})$/.test(raw)) return null
+              const value = Number(raw)
+              return Number.isSafeInteger(value) ? value : null
+            }
+            const startSeq = parseSeq(startRaw)
+            const endSeq = parseSeq(endRaw)
+            if (
+              !SESSION_ID_PATTERN.test(sessionId) ||
+              startSeq === null ||
+              endSeq === null ||
+              startSeq > endSeq
+            ) {
+              return json({ ok: false, reason: 'bad-request' }, 400)
+            }
+            await refresh()
+            return json(turnPayload(sessionId, startSeq, endSeq))
+          } catch (error) {
+            ctx.logger?.warn?.('usage-radar: turn read failed', error)
+            return json({ ok: false, reason: 'error', message: String(error?.message ?? error) }, 500)
+          }
+        },
+      }),
+    'usage-radar: turn route',
   )
 
   /* The account service is a round trip to the platform (~4s here), far slower

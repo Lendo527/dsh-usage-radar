@@ -1,8 +1,8 @@
 {
   "name": "dsh-usage-radar",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
-  "description": "在 DSH 左侧栏底部新增「用量雷达」单行入口：钱包图标、账户余额与今日用量并排靠左，点击展开面板；按模型拆分总消耗与今日消耗（DeepSeek 估算花费与均价、WorkBuddy / Trae 积分与均价）、用量占比、可交互近 14 天走势、余额充值与缓存命中明细。",
+  "description": "在 DSH 左侧栏底部新增「用量雷达」单行入口：钱包图标、两位小数额、今日 token 消耗与估算花费靠左并排；点击展开面板可看总消耗/今日消耗的模型拆分、积分与 14 天走势，并可在会话底部开启余额快捷入口。每个已完成轮次尾部显示本轮预估 token、花费与第三方积分。",
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",

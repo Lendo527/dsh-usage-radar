@@ -38,18 +38,66 @@ if (factory === undefined) {
 }
 console.log('loader id =', registered[0])
 
+const stored = new Map()
+globalThis.localStorage = {
+  getItem(key) { return stored.has(key) ? stored.get(key) : null },
+  setItem(key, value) { stored.set(key, String(value)) },
+  removeItem(key) { stored.delete(key) },
+}
+
 /* A React stand-in: enough of createElement to build and render a tree. */
+let hookCtx = null
+const depsChanged = (previous, next) => {
+  if (!Array.isArray(previous) || !Array.isArray(next) || previous.length !== next.length) return true
+  return next.some((value, index) => !Object.is(value, previous[index]))
+}
 const React = {
   createElement(type, props, ...children) {
     return { type, props: props ?? {}, children: children.flat() }
   },
   Fragment: Symbol('Fragment'),
-  useEffect() {},
-  useState(initial) {
-    return [typeof initial === 'function' ? initial() : initial, () => {}]
+  useEffect(fn, deps) {
+    if (hookCtx === null) return
+    const index = hookCtx.cursor++
+    const slot = hookCtx.slots[index] ?? (hookCtx.slots[index] = { deps: undefined, cleanup: null })
+    if (slot.mounted === true && !depsChanged(slot.deps, deps)) return
+    slot.mounted = true
+    slot.deps = deps
+    hookCtx.pending.push(() => {
+      if (typeof slot.cleanup === 'function') slot.cleanup()
+      slot.cleanup = fn()
+    })
   },
-  useMemo(fn) { return fn() },
-  useRef(value) { return { current: value } },
+  useState(initial) {
+    const value = typeof initial === 'function' ? initial() : initial
+    if (hookCtx === null) return [value, () => {}]
+    const ctx = hookCtx
+    const index = hookCtx.cursor++
+    if (!(index in hookCtx.slots)) hookCtx.slots[index] = value
+    const set = (next) => {
+      const previous = ctx.slots[index]
+      const resolved = typeof next === 'function' ? next(previous) : next
+      if (Object.is(resolved, previous)) return
+      ctx.slots[index] = resolved
+      ctx.rerender()
+    }
+    return [hookCtx.slots[index], set]
+  },
+  useMemo(fn, deps) {
+    if (hookCtx === null) return fn()
+    const index = hookCtx.cursor++
+    const slot = hookCtx.slots[index]
+    if (slot !== undefined && !depsChanged(slot.deps, deps)) return slot.value
+    const value = fn()
+    hookCtx.slots[index] = { value, deps }
+    return value
+  },
+  useRef(value) {
+    if (hookCtx === null) return { current: value }
+    const index = hookCtx.cursor++
+    if (!(index in hookCtx.slots)) hookCtx.slots[index] = { current: value }
+    return hookCtx.slots[index]
+  },
   useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
 }
 
@@ -148,12 +196,36 @@ const balanceBody = {
   bonus: [{ kind: 'bonus', currency: 'CNY', balance: '8.00' }],
   fetchedAt: Date.now(),
 }
+const turnFetches = []
 globalThis.fetch = async (url) => {
   const path = String(url)
   let body = null
   if (path === '/plugins/usage-radar/summary') body = summaryBody
   else if (path === '/plugins/usage-radar/balance') body = balanceBody
   else if (path === '/plugins/dsh-connect-trae/usage') body = { credits: { total: 9000, consumed: 8945.68, available: 54.32 } }
+  else if (path.startsWith('/plugins/usage-radar/turn?')) {
+    turnFetches.push(path)
+    const query = new URL(path, 'http://fixture.invalid').searchParams
+    const start = Number(query.get('start'))
+    if (start === 40) {
+      body = {
+        ok: true, found: true, sessionId: query.get('sessionId'), startSeq: start, endSeq: Number(query.get('end')),
+        totalTokens: 3_000_000, events: 10, costCny: 1.0, pricedEvents: 10, costCovered: true,
+        credits: 0, creditEvents: 0,
+        byProvider: [{ provider: 'workbuddy', totalTokens: 3_000_000, events: 10, credits: 0, creditEvents: 0 }],
+      }
+    } else {
+      body = {
+        ok: true, found: true, sessionId: query.get('sessionId'), startSeq: start, endSeq: Number(query.get('end')),
+        totalTokens: 12_478_998, events: 68, costCny: 4.84, pricedEvents: 68, costCovered: true,
+        credits: 175.65, creditEvents: 64,
+        byProvider: [
+          { provider: 'workbuddy', totalTokens: 12_000_000, events: 64, credits: 175.65, creditEvents: 64 },
+          { provider: 'trae', totalTokens: 478_998, events: 4, credits: 0, creditEvents: 0 },
+        ],
+      }
+    }
+  }
   if (body === null) return { ok: false, status: 404, async json() { return {} } }
   return { ok: true, status: 200, async json() { return JSON.parse(JSON.stringify(body)) } }
 }
@@ -222,6 +294,14 @@ check('registered sidebar.footer.action', byName('sidebar.footer.action').length
 check('registered shell.overlay', byName('shell.overlay').length === 1)
 check('did NOT register sidebar.panellist', byName('sidebar.panellist').length === 0)
 check('did NOT register a main page', byName('main').length === 0)
+check('registered the per-turn tail slot', byName('conversation.chat.turnTail').length === 1)
+check('registered the composer dock slot', byName('conversation.composer.dock').length === 1)
+check('composer dock renders ahead of the native turn stats',
+  byName('conversation.composer.dock')[0]?.options?.order < 0,
+  byName('conversation.composer.dock')[0]?.options?.order)
+check('per-turn and composer ids are namespaced',
+  byName('conversation.chat.turnTail')[0]?.options?.id?.startsWith('usage-radar') &&
+    byName('conversation.composer.dock')[0]?.options?.id?.startsWith('usage-radar'))
 check('footer id is the namespace', byName('sidebar.footer.action')[0]?.options?.id === 'usage-radar',
   byName('sidebar.footer.action')[0]?.options?.id)
 check('footer has order', typeof byName('sidebar.footer.action')[0]?.options?.order === 'number',
@@ -235,6 +315,9 @@ check('overlay id is distinct from footer id',
   byName('shell.overlay')[0]?.options?.id)
 check('footer CSS pins the entry to the left', /\.dsur-entry\{[^}]*align-self:flex-start/.test(styleNode?.textContent ?? ''))
 check('footer body is a single horizontal row', /\.dsur-entry__body\{[^}]*flex-direction:row/.test(styleNode?.textContent ?? ''))
+check('composer balance CSS matches the 12px secondary stat line',
+  /\.dsur-dock-balance\{[^}]*font-size:12px/.test(styleNode?.textContent ?? '') &&
+    /\.dsur-dock-balance\{[^}]*color:var\(--dsw-alias-label-secondary\)/.test(styleNode?.textContent ?? ''))
 
 /* ---- render ---- */
 
@@ -336,8 +419,10 @@ try {
   Footer({ wide: true }).props.onClick({ currentTarget: entryEl })
   await new Promise((resolve) => setTimeout(resolve, 25))
   const loadedFooterHtml = render(Footer({ wide: true }))
-  check('footer reads balance and today usage inline',
-    loadedFooterHtml.includes('¥40.62') && loadedFooterHtml.includes('今日') && loadedFooterHtml.includes('1.40亿'),
+  check('footer reads a two-decimal balance and today usage + cost inline',
+    loadedFooterHtml.includes('¥40.62') &&
+      loadedFooterHtml.includes('今日：消耗 1.40亿 花费12.00元') &&
+      !loadedFooterHtml.includes('¥40.6200'),
     loadedFooterHtml)
   open = Panel({})
 } catch (error) {
@@ -363,12 +448,31 @@ const links = collect(open, (n) => n.type === 'a')
 check('panel has a recharge link', links.some((n) => n.props?.href === 'https://platform.deepseek.com/top_up'))
 check('panel drops the open usage page button', !links.some((n) => String(n.props?.href ?? '').includes('/usage')))
 check('panel shows the renamed total and today cards', openHtml.includes('总消耗') && openHtml.includes('今日消耗'))
+check('balance card shows two decimals and no four-decimal remainder',
+  openHtml.includes('¥40.62') && openHtml.includes('¥8.00') && !openHtml.includes('40.6200'))
+const settingLabel = collect(open, (n) => n.props?.className === 'dsur-setting')[0]
+const settingToggle = collect(open, (n) => n.props?.id === 'dsur-composer-balance')[0]
+check('balance card adds the composer footer toggle under the granted credit',
+  settingLabel !== undefined &&
+    settingLabel.children?.some((child) => child.props?.className === 'dsur-setting__text' && render(child) === '会话底部展示') &&
+    settingToggle?.props?.type === 'checkbox' &&
+    settingToggle?.props?.checked === false,
+  settingLabel ? render(settingLabel) : 'missing')
 check('panel groups rows by model for both periods', collect(open, (n) => n.props?.className === 'dsur-model').length === 5)
 check('DeepSeek row shows cost and per-million average', openHtml.includes('≈¥20.50') && openHtml.includes('均价 ≈¥0.041/百万'), openHtml)
 check('WorkBuddy rows show recorded credits', openHtml.includes('积分') && openHtml.includes('120.00') && openHtml.includes('30.00'))
 check('Trae rows show the marked account-credit estimate', openHtml.includes('≈8,945.68') && openHtml.includes('估算'))
-check('cost and credit estimates carry notes', openHtml.includes('官方牌价估算') && openHtml.includes('按 Token 占比估算'))
-check('panel keeps detailed token breakdown collapsible', openHtml.includes('用量明细') && collect(open, (n) => n.type === 'details').length === 1)
+check('cost and credit estimates carry notes',
+  openHtml.includes('官方牌价估算（含第三方渠道）') && openHtml.includes('按 Token 占比估算'))
+const details = collect(open, (n) => n.type === 'details')
+check('panel keeps detailed token breakdown collapsible for both total and today',
+  openHtml.includes('用量明细') && details.length === 2, `${details.length} details`)
+const todayDetails = details[1] ? render(details[1]) : ''
+check('today details show input, output, cache, reasoning and steps',
+  todayDetails.includes('输入') && todayDetails.includes('输出') && todayDetails.includes('缓存读取') &&
+    todayDetails.includes('缓存命中率') && todayDetails.includes('缓存写入') &&
+    todayDetails.includes('推理') && todayDetails.includes('步数') && todayDetails.includes('10'),
+  todayDetails)
 const bars = collect(open, (n) => n.props?.className === 'dsur-bar' || n.props?.className === 'dsur-bar empty')
 check('trend renders 14 interactive bar buttons', bars.length === 14 && bars.every((n) => n.type === 'button'), bars.length)
 const dayDetail = collect(open, (n) => n.props?.className === 'dsur-day')[0]
@@ -376,6 +480,106 @@ const dayDetailText = dayDetail ? render(dayDetail) : ''
 check('trend day readout uses readable units and money/credits',
   dayDetailText.includes('1.40亿') && dayDetailText.includes('花费 ≈¥12.00') && dayDetailText.includes('积分 ≈1,819.14') && !dayDetailText.includes('140000000'),
   dayDetailText)
+
+console.log('\n--- composer balance toggle ---')
+const Dock = byName('conversation.composer.dock')[0].Component
+check('composer balance is opt-in by default', Dock({}) === null)
+settingToggle.props.onChange({ target: { checked: true } })
+check('composer preference is persisted', stored.get('dsh-usage-radar.composer-balance') === '1',
+  stored.get('dsh-usage-radar.composer-balance'))
+const dock = Dock({})
+const dockHtml = render(dock)
+check('composer balance renders as a single two-decimal amount',
+  dock?.props?.className === 'dsur-dock-balance' &&
+    dock?.props?.['aria-haspopup'] === 'dialog' &&
+    dockHtml === '¥40.62' &&
+    String(dock?.props?.title).includes('¥40.62'),
+  dockHtml)
+const closeControl = collect(open, (n) => n.props?.title === '关闭')[0]
+closeControl.props.onClick()
+check('panel closes before testing the composer shortcut', Panel({}) === null)
+const dockTarget = {
+  getBoundingClientRect: () => ({ left: 529.625, right: 580.578, top: 874, bottom: 896, width: 50.953, height: 22 }),
+  parentElement: null,
+}
+dock.props.onClick({ currentTarget: dockTarget })
+check('clicking the composer balance re-opens the overlay panel',
+  collect(Panel({}), (n) => n.props?.role === 'dialog').length === 1)
+check('composer balance reflects the open state',
+  Dock({})?.props?.['aria-expanded'] === 'true')
+settingToggle.props.onChange({ target: { checked: false } })
+check('unchecking hides the composer balance and persists the choice',
+  Dock({}) === null && stored.get('dsh-usage-radar.composer-balance') === '0')
+
+console.log('\n--- per-turn tail ---')
+const TurnCostTail = byName('conversation.chat.turnTail')[0].Component
+check('turn tail ignores an invalid turn range', TurnCostTail({ sessionId: 'sess-test', turn: {} }) === null)
+
+async function mountWithHooks(Component, props) {
+  const ctx = { slots: [], cursor: 0, pending: [], tree: null, rerender: null }
+  const renderNow = () => {
+    ctx.cursor = 0
+    ctx.pending = []
+    const previous = hookCtx
+    hookCtx = ctx
+    try {
+      ctx.tree = Component(props)
+    } finally {
+      hookCtx = previous
+    }
+    const pending = ctx.pending
+    ctx.pending = []
+    for (const run of pending) run()
+    return ctx.tree
+  }
+  ctx.rerender = renderNow
+  renderNow()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  return {
+    get tree() { return ctx.tree },
+    unmount() {
+      for (const slot of ctx.slots) {
+        if (typeof slot?.cleanup === 'function') slot.cleanup()
+        if (slot !== null && typeof slot === 'object') slot.cleanup = null
+      }
+    },
+  }
+}
+
+const turnProps = { sessionId: 'sess-test', turn: { start: { seq: 10 }, end: { seq: 20 } } }
+const firstTurn = await mountWithHooks(TurnCostTail, turnProps)
+const firstTurnHtml = render(firstTurn.tree)
+check('turn tail renders the estimate row',
+  firstTurn.tree?.props?.className === 'dsur-turn' &&
+    firstTurnHtml.includes('本轮预估') &&
+    firstTurnHtml.includes('消耗 1247.90万 token') &&
+    firstTurnHtml.includes('花费¥4.84元'),
+  firstTurnHtml)
+check('turn tail includes reported WorkBuddy credits with provider name',
+  firstTurnHtml.includes('花费175.65积分（WorkBuddy）'), firstTurnHtml)
+check('turn tail adds the Trae credit estimate for a third-party turn group',
+  firstTurnHtml.includes('积分（Trae）') && firstTurnHtml.includes('花费≈'), firstTurnHtml)
+check('turn tail exposes exact token count in its tooltip',
+  String(firstTurn.tree?.props?.title).includes('12,478,998'), firstTurn.tree?.props?.title)
+check('turn tail asks the Host with session and seq range',
+  turnFetches.length === 1 &&
+    turnFetches[0].includes('sessionId=sess-test') &&
+    turnFetches[0].includes('start=10') &&
+    turnFetches[0].includes('end=20'),
+  turnFetches.join(', '))
+
+const cachedTurn = await mountWithHooks(TurnCostTail, turnProps)
+check('turn tail reuses the cached completed-turn estimate',
+  turnFetches.length === 1 && render(cachedTurn.tree) === firstTurnHtml)
+
+const missingCreditProps = { sessionId: 'sess-test', turn: { start: { seq: 40 }, end: { seq: 45 } } }
+const missingCredit = await mountWithHooks(TurnCostTail, missingCreditProps)
+const missingHtml = render(missingCredit.tree)
+check('turn tail names unreported third-party credits instead of inventing a number',
+  missingHtml.includes('积分未记账（WorkBuddy）') && !missingHtml.includes('积分（Trae）'), missingHtml)
+firstTurn.unmount()
+cachedTurn.unmount()
+missingCredit.unmount()
 
 console.log('\n--- disposal ---')
 for (const { label, dispose } of effects) {

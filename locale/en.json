@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Usage radar",
-    "description": "A left-aligned sidebar footer entry with wallet icon, balance and today's usage inline. The floating panel groups total and today usage by model with DeepSeek cost estimates, WorkBuddy credits, per-million averages, interactive 14-day bars and top-up.",
+    "description": "A left-aligned sidebar footer entry with wallet icon, a two-decimal balance, today's tokens and estimated cost inline. The floating panel groups total and today usage by model with costs, WorkBuddy/Trae credits, per-million averages, usage details, interactive 14-day bars and top-up. Each completed turn shows its estimated tokens, cost and third-party credits; an opt-in checkbox adds a clickable balance shortcut before the native turn stats in the composer footer.",
     "detail": "docs/DETAIL.md"
   }
 }

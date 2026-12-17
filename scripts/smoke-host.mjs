@@ -8,6 +8,10 @@
  *   node scripts/smoke-host.mjs ./index.js
  */
 import { pathToFileURL } from 'node:url'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 
 /** Mirrors the shape `deepseekAccount.getBalance()` resolves to. */
 const READY_BALANCE = {
@@ -268,6 +272,111 @@ console.log('\n--- balance stale-while-revalidate ---')
     Date.now = realNow
   }
   for (const { dispose } of scenario.disposers) dispose()
+}
+
+console.log('\n--- per-turn estimate route (fixture log) ---')
+{
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'usage-radar-turn-'))
+  const previousHome = process.env.DSH_HOME
+  const sessionId = 'session-fixture-turn-1'
+  try {
+    const dir = path.join(tmp, 'sessions', '--fixture-workspace--', sessionId)
+    mkdirSync(dir, { recursive: true })
+    const at = Date.UTC(2026, 11, 16, 12, 0, 0)
+    const events = [
+      { type: 'turn/start', seq: 0, time: at, data: { turn: 1 } },
+      {
+        type: 'assistant/message', seq: 2, time: at,
+        data: {
+          turn: 1, message: { role: 'assistant', source: { provider: 'deepseek-account', model: 'deepseek-flash' } },
+          usage: { inputTokens: 1_000_000, outputTokens: 1_000_000, totalTokens: 2_000_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        },
+      },
+      {
+        type: 'assistant/message', seq: 3, time: at,
+        data: {
+          turn: 1, message: { role: 'assistant', source: { provider: 'workbuddy', model: 'deepseek-v4.1-flash' } },
+          usage: { inputTokens: 1_000_000, outputTokens: 1_000_000, totalTokens: 2_000_000, cacheReadTokens: 0, workbuddyCredits: 12.5 },
+        },
+      },
+      { type: 'turn/end', seq: 5, time: at, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    writeFileSync(
+      path.join(dir, 'session.v4.jsonl.zstd'),
+      zstdCompressSync(Buffer.from(events.map((event) => JSON.stringify(event)).join('\n') + '\n')),
+    )
+    process.env.DSH_HOME = tmp
+    const scenario = makeContext({ account: { async getBalance() { return READY_BALANCE } } })
+    mod.apply(scenario.ctx)
+    const callPath = async (fullPath, method = 'GET') => {
+      const url = new URL(fullPath, 'http://fixture.invalid')
+      const resource = scenario.resources.get(url.pathname)
+      const res = await resource({ method, url: fullPath, headers: {} })
+      const text = await res.text()
+      let body = null
+      try { body = JSON.parse(text) } catch { body = text }
+      return { status: res.status, body }
+    }
+
+    const summary = await callPath('/plugins/usage-radar/summary')
+    check('fixture summary 200', summary.status === 200 && summary.body?.ok === true, summary.status)
+    check('fixture summary sees one session', summary.body?.sessions === 1, summary.body?.sessions)
+    check('fixture totals include both providers', summary.body?.totals?.totalTokens === 4_000_000 && summary.body?.totals?.events === 2,
+      `${summary.body?.totals?.totalTokens} / ${summary.body?.totals?.events}`)
+    check('cost estimates include third-party DeepSeek channels',
+      Math.abs((summary.body?.totals?.costCny ?? 0) - 10) < 1e-9 && summary.body?.totals?.pricedEvents === 2,
+      JSON.stringify({ costCny: summary.body?.totals?.costCny, pricedEvents: summary.body?.totals?.pricedEvents }))
+    check('WorkBuddy credit reported in totals', Math.abs((summary.body?.totals?.credits ?? 0) - 12.5) < 1e-9,
+      summary.body?.totals?.credits)
+    check('per-provider model rows carry cost and credits',
+      summary.body?.byModel?.length === 2 &&
+        summary.body.byModel.every((row) => Math.abs(row.costCny - 5) < 1e-9) &&
+        summary.body.byModel.some((row) => row.provider === 'workbuddy' && row.credits === 12.5),
+      JSON.stringify(summary.body?.byModel?.map((row) => [row.provider, row.costCny, row.credits])))
+
+    const turn = await callPath(`/plugins/usage-radar/turn?sessionId=${sessionId}&start=1&end=4`)
+    check('turn route 200 and found', turn.status === 200 && turn.body?.ok === true && turn.body?.found === true,
+      JSON.stringify(turn.body).slice(0, 260))
+    check('turn totals exclude events outside the seq range', turn.body?.totalTokens === 4_000_000 && turn.body?.events === 2,
+      `${turn.body?.totalTokens} / ${turn.body?.events}`)
+    check('turn cost is two-decimal ready and priced across providers',
+      Math.abs((turn.body?.costCny ?? 0) - 10) < 1e-9 && turn.body?.pricedEvents === 2 && turn.body?.costCovered === true,
+      JSON.stringify({ costCny: turn.body?.costCny, pricedEvents: turn.body?.pricedEvents, covered: turn.body?.costCovered }))
+    check('turn credits are reported per provider',
+      Math.abs((turn.body?.credits ?? 0) - 12.5) < 1e-9 && turn.body?.creditEvents === 1 &&
+        turn.body?.byProvider?.some((row) => row.provider === 'workbuddy' && row.creditEvents === 1 && row.credits === 12.5),
+      JSON.stringify(turn.body?.byProvider))
+
+    const lastStep = await callPath(`/plugins/usage-radar/turn?sessionId=${sessionId}&start=3&end=4`)
+    check('narrow seq range selects only the later step',
+      lastStep.body?.totalTokens === 2_000_000 && lastStep.body?.events === 1 && lastStep.body?.credits === 12.5,
+      JSON.stringify(lastStep.body).slice(0, 260))
+
+    const missing = await callPath('/plugins/usage-radar/turn?sessionId=missing-session&start=0&end=5')
+    check('unknown session is a clean not-found', missing.status === 200 && missing.body?.ok === true && missing.body?.found === false,
+      JSON.stringify(missing.body))
+
+    for (const [label, query] of [
+      ['missing session', '?start=0&end=5'],
+      ['path-shaped session', '?sessionId=..%2Fescape&start=0&end=5'],
+      ['negative seq', `?sessionId=${sessionId}&start=-1&end=5`],
+      ['reversed seq range', `?sessionId=${sessionId}&start=5&end=1`],
+      ['non-integer seq', `?sessionId=${sessionId}&start=1.5&end=5`],
+    ]) {
+      const res = await callPath(`/plugins/usage-radar/turn${query}`)
+      check(`turn rejects ${label} with 400`, res.status === 400 && res.body?.reason === 'bad-request',
+        `${res.status} ${JSON.stringify(res.body)}`)
+    }
+    const refused = await callPath(`/plugins/usage-radar/turn?sessionId=${sessionId}&start=0&end=5`, 'POST')
+    check('turn rejects POST with 405', refused.status === 405 && refused.body === '', `${refused.status}`)
+
+    for (const { dispose } of scenario.disposers) dispose()
+    check('fixture routes removed on dispose', scenario.resources.size === 0, `${scenario.resources.size} left`)
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    rmSync(tmp, { recursive: true, force: true })
+  }
 }
 
 console.log('\n--- disposal ---')
