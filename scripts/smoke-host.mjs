@@ -215,8 +215,15 @@ console.log('\n--- balance throws ---')
 console.log('\n--- balance warm-up ---')
 {
   let calls = 0
+  let lastMetadata
   const scenario = makeContext({
-    account: { async getBalance() { calls += 1; return READY_BALANCE } },
+    account: {
+      async getBalance(metadata) {
+        calls += 1
+        lastMetadata = metadata
+        return READY_BALANCE
+      },
+    },
   })
   mod.apply(scenario.ctx)
   await new Promise((resolve) => setTimeout(resolve, 20))
@@ -230,6 +237,8 @@ console.log('\n--- balance warm-up ---')
   })()
   check('route reuses the warmed value', calls === 1, `${calls} upstream call(s)`)
   check('warmed value is the ready payload', body?.ok === true, JSON.stringify(body?.reason))
+  check('balance metadata reports the DSH 0.4 client version', lastMetadata?.version === '0.4.0-alpha.1', lastMetadata?.version)
+  check('balance metadata carries locale and timezone offset', lastMetadata?.locale === 'zh-CN' && Number.isFinite(lastMetadata?.timezoneOffsetSeconds), JSON.stringify(lastMetadata))
   for (const { dispose } of scenario.disposers) dispose()
 }
 

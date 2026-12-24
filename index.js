@@ -35,8 +35,8 @@ const SCAN_TTL_MS = 20_000
 const BALANCE_OK_TTL_MS = 30_000
 /** A failed balance read retries sooner so a signed-in user sees the figure quickly. */
 const BALANCE_FAIL_TTL_MS = 5_000
-/** Sent as `x-client-version`; the platform only records which client asked. */
-const CLIENT_VERSION = '0.3.0-rc.2'
+/** Sent as `x-client-version`; tracks the DSH release this plugin is verified against. */
+const CLIENT_VERSION = '0.4.0-alpha.1'
 
 /* ------------------------------------------------------------------ *
  * zstd container: a session log is a concatenation of independent

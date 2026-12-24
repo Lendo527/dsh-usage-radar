@@ -37,6 +37,8 @@ dsh plugin --profile desktop add dsh-usage-radar
 
 或在 Web UI 的插件市场里搜索 `dsh-usage-radar` 安装。装好后左侧栏**底部靠左**会出现一行入口；点开面板后 Esc、点遮罩、点关闭都能收起。
 
+兼容 DSH `0.3.0-rc.2` 起的 `0.3.x` 与 `0.4.0-alpha.1` 起的 `0.4.x`；0.4 系列已在 `0.4.0-alpha.1` 实测侧栏、浮层、输入框底部余额与轮次尾部四个槽位，以及余额和用量只读路由。
+
 ## 两个半边
 
 | 半边 | 文件 | 做什么 |
@@ -65,7 +67,7 @@ node scripts/smoke-host.mjs ./index.js      # Host：假 Cordis 上下文，路�
 node scripts/smoke-client.mjs ./client.js   # Client：四个槽位、单行入口、面板、今日明细、底部余额开关与逐轮预估
 ```
 
-两个脚本都不需要 DSH 进程或浏览器，退出码非 0 即失败。Host 冒烟在系统临时目录写入一份 zstd 会话日志，校验 `/turn` 只看请求的 seq 区间、跨渠道估算花费与 WorkBuddy 积分，并覆盖非法参数、越界序号、未知会话和 405；同时用假 `costMeter` 验证安装时的覆盖、入参范围和抛错回退。Client 冒烟用假 `fetch` 喂 DeepSeek / WorkBuddy / Trae fixture，断言两位小数余额、页脚双空格、今日用量明细、底部余额默认关闭/勾选持久化/点击回调、侧栏与会话入口共用同一浮层坐标、逐轮双空格文案与缓存、Trae 估算和未记账分支，最后卸载清理。
+两个脚本都不需要 DSH 进程或浏览器，退出码非 0 即失败。Host 冒烟在系统临时目录写入一份 zstd 会话日志，校验 `/turn` 只看请求的 seq 区间、跨渠道估算花费与 WorkBuddy 积分，并覆盖非法参数、越界序号、未知会话和 405；同时用假 `costMeter` 验证安装时的覆盖、入参范围和抛错回退，并断言余额请求携带的客户端版本为 `0.4.0-alpha.1`。Client 冒烟用假 `fetch` 喂 DeepSeek / WorkBuddy / Trae fixture，断言两位小数余额、页脚双空格、今日用量明细、底部余额默认关闭/勾选持久化/点击回调、侧栏与会话入口共用同一浮层坐标、逐轮双空格文案与缓存、Trae 估算和未记账分支，最后卸载清理。
 
 ## 发布
 

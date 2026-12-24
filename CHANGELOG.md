@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3
+
+- **DSH 0.4 兼容**：`engines.dsh` 与 `dsh.compatibility.dsh` 扩为 `>=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-alpha.1 <0.5.0-0`，保留对 `0.3.0-rc.2` 起的 `0.3.x` 支持，并允许 `0.4.0-alpha.1` 起的 `0.4.x`；`dsh.compatibility.dshReleases` 记录 `0.4.0-alpha.1` 为 `compatible`。
+- **客户端版本对齐**：余额请求的 `AccountClientMetadata.version`（`x-client-version`）由 `0.3.0-rc.2` 更新为实测的 `0.4.0-alpha.1`，不再上报过期的宿主版本；Host 冒烟增加对该字段及 locale / timezoneOffset 的断言。
+- **0.4.0 运行时核对**：确认 `sidebar.footer.action`、`shell.overlay`、`conversation.composer.dock`、`conversation.chat.turnTail` 四个槽位与 `webServer.register` / `deepseekAccount.getBalance` / `costMeter` 可选降级在 0.4.0-alpha.1 上按原契约工作；纯 Web 的 Client 注册方式与 `session.v4.jsonl.zstd` 日志格式未变。
+- README 补充兼容范围与本版实测说明。
+
 ## 0.4.2
 
 - **轮次尾部紧凑读数**：中文用量段去掉空格，显示 `本轮预估  消耗3679.23万tok  花费¥11.66元  花费420.27积分(WorkBuddy)`；各组之间仍保留两个真实空格。
