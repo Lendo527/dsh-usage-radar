@@ -28,6 +28,9 @@ window.__ModuleLoader__.load({
     const CHART_DAYS = 14
     const PANEL_WIDTH = 360
     const STALE_MS = 30_000
+    /* Poll the lightweight same-origin routes so the footer stays current
+       while the panel is closed. The Host caches protect upstream calls. */
+    const AUTO_REFRESH_MS = 10_000
     const PANEL_ID = 'usage-radar-panel'
     const PANEL_TITLE_ID = 'usage-radar-panel-title'
     const STYLE_ID = 'dsh-usage-radar-style'
@@ -471,6 +474,43 @@ window.__ModuleLoader__.load({
           : state.anchor,
       })
       if (next) load(Date.now() - state.updatedAt > STALE_MS)
+    }
+
+    function pageVisible() {
+      try {
+        return typeof document === 'undefined' || document.visibilityState !== 'hidden'
+      } catch {
+        return true
+      }
+    }
+
+    function autoRefresh() {
+      if (!pageVisible()) return undefined
+      if (inflight !== null) return inflight
+      if (Date.now() - state.updatedAt < AUTO_REFRESH_MS) return undefined
+      return load(false)
+    }
+
+    /* The sidebar footer is mounted independently of the overlay panel. Keep
+       its shared store warm on a timer and refresh immediately when the page
+       becomes visible again, instead of waiting for the panel to be opened. */
+    function installAutoRefresh() {
+      if (typeof window === 'undefined' || typeof window.setInterval !== 'function') return undefined
+      const wake = () => {
+        const pending = autoRefresh()
+        if (pending && typeof pending.catch === 'function') pending.catch(() => {})
+      }
+      const onVisibility = () => {
+        if (pageVisible()) wake()
+      }
+      const timer = window.setInterval(wake, AUTO_REFRESH_MS)
+      window.addEventListener?.('focus', wake)
+      if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', onVisibility)
+      return () => {
+        window.clearInterval?.(timer)
+        window.removeEventListener?.('focus', wake)
+        if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', onVisibility)
+      }
     }
 
     const nativeSyncExternalStore = React.useSyncExternalStore
@@ -1544,6 +1584,7 @@ window.__ModuleLoader__.load({
       clientCtx = ctx
 
       ctx.effect(installStyles, `${NS}: styles`)
+      ctx.effect(installAutoRefresh, `${NS}: auto refresh`)
 
       ctx.inject(['locale'], (sctx) => {
         sctx.effect(() => {

@@ -13,6 +13,18 @@ import { pathToFileURL } from 'node:url'
 
 let factory
 const registered = []
+const windowListeners = new Map()
+const intervals = new Map()
+let nextIntervalId = 1
+
+const addListener = (map, name, fn) => {
+  const listeners = map.get(name) ?? new Set()
+  listeners.add(fn)
+  map.set(name, listeners)
+}
+const removeListener = (map, name, fn) => {
+  map.get(name)?.delete(fn)
+}
 
 globalThis.window = {
   __ModuleLoader__: {
@@ -21,10 +33,16 @@ globalThis.window = {
       factory = make
     },
   },
-  addEventListener() {},
-  removeEventListener() {},
+  addEventListener(name, fn) { addListener(windowListeners, name, fn) },
+  removeEventListener(name, fn) { removeListener(windowListeners, name, fn) },
   setTimeout() { return 0 },
   clearTimeout() {},
+  setInterval(fn, ms) {
+    const id = nextIntervalId++
+    intervals.set(id, { fn, ms })
+    return id
+  },
+  clearInterval(id) { intervals.delete(id) },
   innerWidth: 1280,
   innerHeight: 800,
 }
@@ -197,11 +215,17 @@ const balanceBody = {
   fetchedAt: Date.now(),
 }
 const turnFetches = []
+const routeFetches = { summary: 0, balance: 0 }
 globalThis.fetch = async (url) => {
   const path = String(url)
   let body = null
-  if (path === '/plugins/usage-radar/summary') body = summaryBody
-  else if (path === '/plugins/usage-radar/balance') body = balanceBody
+  if (path === '/plugins/usage-radar/summary') {
+    routeFetches.summary += 1
+    body = summaryBody
+  } else if (path === '/plugins/usage-radar/balance') {
+    routeFetches.balance += 1
+    body = balanceBody
+  }
   else if (path === '/plugins/dsh-connect-trae/usage') body = { credits: { total: 9000, consumed: 8945.68, available: 54.32 } }
   else if (path.startsWith('/plugins/usage-radar/turn?')) {
     turnFetches.push(path)
@@ -276,6 +300,7 @@ const check = (label, condition, detail) => {
 console.log('\n--- apply ---')
 let styleNode = null
 let sidebarEntryElement = null
+const documentListeners = new Map()
 globalThis.document = {
   getElementById() { return null },
   querySelector(selector) { return selector === '.dsur-entry' ? sidebarEntryElement : null },
@@ -284,10 +309,20 @@ globalThis.document = {
     return styleNode
   },
   head: { appendChild() {} },
+  visibilityState: 'visible',
+  addEventListener(name, fn) { addListener(documentListeners, name, fn) },
+  removeEventListener(name, fn) { removeListener(documentListeners, name, fn) },
 }
 mod.apply(ctx)
 
 const byName = (n) => slotRegistrations.filter((r) => r.name === n)
+
+console.log('\n--- auto refresh ---')
+const refreshTimer = [...intervals.values()][0]
+check('apply installs one background refresh timer', intervals.size === 1 && refreshTimer?.ms === 10_000,
+  [...intervals.values()].map((timer) => timer.ms).join(', '))
+check('focus and visibility change listeners are registered',
+  windowListeners.get('focus')?.size === 1 && documentListeners.get('visibilitychange')?.size === 1)
 
 /* The reference plugin pins its entry to the sidebar footer and floats the
    panel over the shell. The page slot is deliberately NOT used: an extra
@@ -591,6 +626,60 @@ firstTurn.unmount()
 cachedTurn.unmount()
 missingCredit.unmount()
 
+console.log('\n--- auto refresh behaviour ---')
+const autoCloseControl = collect(Panel({}), (n) => n.props?.title === '关闭')[0]
+autoCloseControl?.props?.onClick()
+check('panel is closed before the background refresh checks', Panel({}) === null)
+await new Promise((resolve) => setTimeout(resolve, 25))
+
+const realNow = Date.now
+let clockOffset = 0
+Date.now = () => realNow() + clockOffset
+try {
+  const beforeAuto = { ...routeFetches }
+  summaryBody.byDay[13].totalTokens = 150_000_000
+  summaryBody.byDay[13].costCny = 13.37
+  balanceBody.wallets[0].balance = '77.77'
+  balanceBody.normal[0].balance = '77.77'
+
+  clockOffset = 10_001
+  if (typeof refreshTimer?.fn === 'function') await refreshTimer.fn()
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  check('timer refreshes both summary and balance without opening the panel',
+    routeFetches.summary === beforeAuto.summary + 1 && routeFetches.balance === beforeAuto.balance + 1,
+    `${routeFetches.summary - beforeAuto.summary} summary / ${routeFetches.balance - beforeAuto.balance} balance`)
+  const autoFooter = render(Footer({ wide: true }))
+  check('closed footer shows updated balance, today usage and cost from the timer',
+    autoFooter.includes('¥77.77') && autoFooter.includes('今日消耗 1.50亿  花费13.37元'), autoFooter)
+
+  const afterFirstTick = { ...routeFetches }
+  if (typeof refreshTimer?.fn === 'function') await refreshTimer.fn()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  check('a fresh snapshot is not fetched again on the next tick',
+    routeFetches.summary === afterFirstTick.summary && routeFetches.balance === afterFirstTick.balance)
+
+  clockOffset = 30_000
+  document.visibilityState = 'hidden'
+  if (typeof refreshTimer?.fn === 'function') await refreshTimer.fn()
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  check('hidden page skips the background refresh',
+    routeFetches.summary === afterFirstTick.summary && routeFetches.balance === afterFirstTick.balance)
+
+  summaryBody.byDay[13].totalTokens = 160_000_000
+  summaryBody.byDay[13].costCny = 14.56
+  document.visibilityState = 'visible'
+  for (const listener of documentListeners.get('visibilitychange') ?? []) listener()
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  const resumedFooter = render(Footer({ wide: true }))
+  check('becoming visible refreshes a stale snapshot immediately',
+    routeFetches.summary === afterFirstTick.summary + 1 && routeFetches.balance === afterFirstTick.balance + 1 &&
+      resumedFooter.includes('今日消耗 1.60亿  花费14.56元'),
+    resumedFooter)
+} finally {
+  Date.now = realNow
+  document.visibilityState = 'visible'
+}
+
 console.log('\n--- disposal ---')
 for (const { label, dispose } of effects) {
   if (typeof dispose === 'function') dispose()
@@ -598,6 +687,9 @@ for (const { label, dispose } of effects) {
 }
 check('stylesheet removed on disposal', styleNode?.removed === true)
 check('locale listener released', localeListener === null)
+check('background refresh timer cleared on disposal', intervals.size === 0)
+check('focus and visibility listeners released on disposal',
+  (windowListeners.get('focus')?.size ?? 0) === 0 && (documentListeners.get('visibilitychange')?.size ?? 0) === 0)
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILURE(S)`}`)
 process.exit(failures === 0 ? 0 : 1)
