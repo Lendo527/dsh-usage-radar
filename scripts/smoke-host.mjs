@@ -269,7 +269,7 @@ console.log('\n--- balance stale-while-revalidate ---')
 
   pay = '77.00'
   const realNow = Date.now
-  Date.now = () => realNow() + 31_000
+Date.now = () => realNow() + 21_000
   try {
     const stale = await read()
     check('lapsed cache still answers immediately', stale?.wallets?.[0]?.balance === '10.00', JSON.stringify(stale?.wallets))

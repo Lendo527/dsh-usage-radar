@@ -319,10 +319,11 @@ const byName = (n) => slotRegistrations.filter((r) => r.name === n)
 
 console.log('\n--- auto refresh ---')
 const refreshTimer = [...intervals.values()][0]
-check('apply installs one background refresh timer', intervals.size === 1 && refreshTimer?.ms === 10_000,
+check('apply installs one background refresh timer', intervals.size === 1 && refreshTimer?.ms === 5_000,
   [...intervals.values()].map((timer) => timer.ms).join(', '))
-check('focus and visibility change listeners are registered',
-  windowListeners.get('focus')?.size === 1 && documentListeners.get('visibilitychange')?.size === 1)
+check('focus, pageshow and visibility change listeners are registered',
+  windowListeners.get('focus')?.size === 1 && windowListeners.get('pageshow')?.size === 1 &&
+    documentListeners.get('visibilitychange')?.size === 1)
 
 /* The reference plugin pins its entry to the sidebar footer and floats the
    panel over the shell. The page slot is deliberately NOT used: an extra
@@ -642,7 +643,7 @@ try {
   balanceBody.wallets[0].balance = '77.77'
   balanceBody.normal[0].balance = '77.77'
 
-  clockOffset = 10_001
+  clockOffset = 5_001
   if (typeof refreshTimer?.fn === 'function') await refreshTimer.fn()
   await new Promise((resolve) => setTimeout(resolve, 25))
   check('timer refreshes both summary and balance without opening the panel',
@@ -654,26 +655,37 @@ try {
 
   const afterFirstTick = { ...routeFetches }
   if (typeof refreshTimer?.fn === 'function') await refreshTimer.fn()
-  await new Promise((resolve) => setTimeout(resolve, 15))
-  check('a fresh snapshot is not fetched again on the next tick',
-    routeFetches.summary === afterFirstTick.summary && routeFetches.balance === afterFirstTick.balance)
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  check('every tick polls again even when the previous snapshot is still fresh',
+    routeFetches.summary === afterFirstTick.summary + 1 && routeFetches.balance === afterFirstTick.balance + 1)
 
+  const afterFreshTick = { ...routeFetches }
+  summaryBody.byDay[13].totalTokens = 170_000_000
+  summaryBody.byDay[13].costCny = 15.67
+  balanceBody.wallets[0].balance = '66.66'
+  balanceBody.normal[0].balance = '66.66'
   clockOffset = 30_000
   document.visibilityState = 'hidden'
   if (typeof refreshTimer?.fn === 'function') await refreshTimer.fn()
-  await new Promise((resolve) => setTimeout(resolve, 15))
-  check('hidden page skips the background refresh',
-    routeFetches.summary === afterFirstTick.summary && routeFetches.balance === afterFirstTick.balance)
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  const hiddenFooter = render(Footer({ wide: true }))
+  check('hidden pages keep polling and update the closed footer',
+    routeFetches.summary === afterFreshTick.summary + 1 && routeFetches.balance === afterFreshTick.balance + 1 &&
+      hiddenFooter.includes('¥66.66') && hiddenFooter.includes('今日消耗 1.70亿  花费15.67元'),
+    hiddenFooter)
 
+  const afterHiddenTick = { ...routeFetches }
   summaryBody.byDay[13].totalTokens = 160_000_000
   summaryBody.byDay[13].costCny = 14.56
+  balanceBody.wallets[0].balance = '55.55'
+  balanceBody.normal[0].balance = '55.55'
   document.visibilityState = 'visible'
   for (const listener of documentListeners.get('visibilitychange') ?? []) listener()
   await new Promise((resolve) => setTimeout(resolve, 25))
   const resumedFooter = render(Footer({ wide: true }))
-  check('becoming visible refreshes a stale snapshot immediately',
-    routeFetches.summary === afterFirstTick.summary + 1 && routeFetches.balance === afterFirstTick.balance + 1 &&
-      resumedFooter.includes('今日消耗 1.60亿  花费14.56元'),
+  check('becoming visible refreshes immediately without waiting for the next tick',
+    routeFetches.summary === afterHiddenTick.summary + 1 && routeFetches.balance === afterHiddenTick.balance + 1 &&
+      resumedFooter.includes('¥55.55') && resumedFooter.includes('今日消耗 1.60亿  花费14.56元'),
     resumedFooter)
 } finally {
   Date.now = realNow
@@ -688,8 +700,9 @@ for (const { label, dispose } of effects) {
 check('stylesheet removed on disposal', styleNode?.removed === true)
 check('locale listener released', localeListener === null)
 check('background refresh timer cleared on disposal', intervals.size === 0)
-check('focus and visibility listeners released on disposal',
-  (windowListeners.get('focus')?.size ?? 0) === 0 && (documentListeners.get('visibilitychange')?.size ?? 0) === 0)
+check('focus, pageshow and visibility listeners released on disposal',
+  (windowListeners.get('focus')?.size ?? 0) === 0 && (windowListeners.get('pageshow')?.size ?? 0) === 0 &&
+    (documentListeners.get('visibilitychange')?.size ?? 0) === 0)
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILURE(S)`}`)
 process.exit(failures === 0 ? 0 : 1)

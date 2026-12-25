@@ -30,9 +30,9 @@ const ZSTD_MAGIC = 0xfd2fb528
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
 /** An unchanged log is re-read at most this often; a changed one is re-read at once. */
-const SCAN_TTL_MS = 20_000
+const SCAN_TTL_MS = 10_000
 /** Balances move on the order of minutes, so a good read stays fresh this long. */
-const BALANCE_OK_TTL_MS = 30_000
+const BALANCE_OK_TTL_MS = 20_000
 /** A failed balance read retries sooner so a signed-in user sees the figure quickly. */
 const BALANCE_FAIL_TTL_MS = 5_000
 /** Sent as `x-client-version`; tracks the DSH release this plugin is verified against. */
